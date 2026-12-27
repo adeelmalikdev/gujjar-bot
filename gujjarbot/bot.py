@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from .focus import FocusTimers
-from .focus_discord import Notices, PresentView, Rooms, texting_text
+from .focus_discord import Notices, PresentView, Rooms, add_focus_commands, texting_text
 from .periods import Period, period_start
 from .render import leaderboard_text, member_text
 from .store import Store, Total, VoiceState
@@ -74,6 +74,10 @@ class GujjarBot(discord.Client):
         self.tree = Tree(self)
         self.connected = False
         add_commands(self)
+        add_focus_commands(self)
+
+    def now(self) -> int:
+        return unix_now()
 
     # Startup and shutdown
 

@@ -2,10 +2,12 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Coroutine, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Literal, Optional
 
 import aiohttp
 import discord
+from discord import app_commands
 
 from .focus import Event, PhaseStarted, TimerStopped
 from .store import FocusRoom
@@ -21,6 +23,7 @@ MOST_NAMED = 20
 CLOSING_SECONDS = 5
 NOTICE_SECONDS = 30
 EDIT_EVERY = 2
+MOST_LISTED = 15
 
 
 def points_text(seconds: int) -> str:
@@ -261,3 +264,104 @@ class Notices:
             pass
         except DISCORD_ERRORS:
             log.warning("Could not delete a notice", exc_info=True)
+
+
+def add_focus_commands(bot) -> None:
+    @bot.tree.command(name="focus-room", description="Set up a pomodoro timer in a voice channel")
+    @app_commands.describe(
+        action="What to do",
+        channel="The voice channel",
+        focus="Minutes of focus in each round",
+        break_minutes="Minutes of break after each round",
+        penalty="Points lost for each message during focus, after one warning. 0 for none",
+        presence_limit="Missed rounds in a row before someone is removed. 0 turns the check off",
+    )
+    @app_commands.rename(break_minutes="break")
+    @app_commands.guild_only()
+    @app_commands.allowed_installs(guilds=True, users=False)
+    @app_commands.default_permissions(manage_guild=True)
+    async def focus_room(
+        interaction: discord.Interaction,
+        action: Literal["Set up", "Remove", "Show list"],
+        channel: Optional[discord.VoiceChannel] = None,
+        focus: Optional[app_commands.Range[int, 1, 180]] = None,
+        break_minutes: Optional[app_commands.Range[int, 1, 60]] = None,
+        penalty: Optional[app_commands.Range[float, 0, 1]] = None,
+        presence_limit: Optional[app_commands.Range[int, 0, 10]] = None,
+    ):
+        if action == "Show list":
+            reply = _room_list(bot.store.focus_rooms(interaction.guild_id))
+        elif channel is None:
+            reply = "Choose a voice channel too."
+        elif action == "Remove":
+            reply = _remove_room(bot, channel)
+        else:
+            reply = _set_up_room(bot, channel, focus, break_minutes, penalty, presence_limit)
+        await interaction.response.send_message(reply, ephemeral=True)
+
+
+def _set_up_room(
+    bot,
+    channel: discord.VoiceChannel,
+    focus: int | None,
+    break_minutes: int | None,
+    penalty: float | None,
+    presence_limit: int | None,
+) -> str:
+    """Set up or change a room. Options left out keep their current value."""
+    if channel.guild.afk_channel and channel.guild.afk_channel.id == channel.id:
+        return "The AFK channel can't be a focus room."
+    room = bot.store.focus_room(channel.id)
+    if room is None:
+        if focus is None or break_minutes is None:
+            return "Choose the focus and break minutes too."
+        room = FocusRoom(channel.guild.id, channel.id, focus, break_minutes)
+    changes = {"focus_minutes": focus, "break_minutes": break_minutes, "presence_limit": presence_limit}
+    if penalty is not None:
+        if abs(penalty * 10 - round(penalty * 10)) > 1e-6:
+            return "Use steps of 0.1 for the penalty."
+        changes["penalty_seconds"] = round(penalty * 10) * 360
+    if presence_limit == 1:
+        return "Use 0 to turn the presence check off, or 2 to 10."
+    room = replace(room, **{name: value for name, value in changes.items() if value is not None})
+    bot.store.set_focus_room(room)
+    bot.rooms.sync(channel.guild.id, bot.now())
+    lines = [f"Focus room set. {_room_line(room)}.", "New times apply from the next round."]
+    if room.penalty_seconds and channel.id in bot.store.excluded(channel.guild.id):
+        lines.append("Texting is free here for now, because this channel is excluded from credibility points.")
+    missing = _missing_permissions(channel, room)
+    if missing:
+        lines.append(f"I still need these permissions in that channel: {', '.join(missing)}.")
+    return "\n".join(lines)
+
+
+def _remove_room(bot, channel: discord.VoiceChannel) -> str:
+    if bot.store.focus_room(channel.id) is None:
+        return f"{channel.mention} isn't a focus room."
+    bot.rooms.show(bot.timers.remove_room(channel.id, bot.now()))
+    return f"{channel.mention} is no longer a focus room. Focus time and penalties so far are kept."
+
+
+def _missing_permissions(channel: discord.VoiceChannel, room: FocusRoom) -> list[str]:
+    needed = {"view_channel": "View Channel", "connect": "Connect", "send_messages": "Send Messages"}
+    if room.presence_limit:
+        needed["move_members"] = "Move Members"
+    granted = channel.permissions_for(channel.guild.me)
+    return [label for name, label in needed.items() if not getattr(granted, name)]
+
+
+def _room_line(room: FocusRoom) -> str:
+    cost = f"{points_text(room.penalty_seconds)} per message" if room.penalty_seconds else "no texting penalty"
+    limit = room.presence_limit
+    presence = f"removed after {limit} missed rounds" if limit else "no presence check"
+    times = f"{room.focus_minutes} min focus, {room.break_minutes} min break"
+    return f"<#{room.channel_id}>: {times}, {cost}, {presence}"
+
+
+def _room_list(rooms: list[FocusRoom]) -> str:
+    if not rooms:
+        return "There are no focus rooms yet."
+    lines = [_room_line(room) for room in rooms[:MOST_LISTED]]
+    if len(rooms) > MOST_LISTED:
+        lines.append(f"and {len(rooms) - MOST_LISTED} more")
+    return "\n".join(lines)

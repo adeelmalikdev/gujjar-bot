@@ -248,7 +248,7 @@ def test_only_needed_intents(bot):
 
 def test_commands_are_registered(bot):
     commands = {c.name: c for c in bot.tree.get_commands()}
-    assert set(commands) == {"credibility-points", "credibility-channels"}
+    assert set(commands) == {"credibility-points", "credibility-channels", "focus-room"}
     assert all(c.guild_only for c in commands.values())
     assert commands["credibility-channels"].default_permissions == discord.Permissions(manage_guild=True)
     for command in commands.values():
