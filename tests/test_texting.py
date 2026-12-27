@@ -102,3 +102,10 @@ def test_a_changed_penalty_applies_at_once(store, send):
     send(1)
     store.set_focus_room(replace(store.focus_room(10), penalty_seconds=720))
     assert send(2) == Charged(720, 35280)
+
+
+def test_a_server_clock_running_behind_does_not_overcharge(store, send):
+    earn(store, 400)
+    send(1, T + 50, now=T + 40)
+    assert send(2, T + 50, now=T + 40) == Charged(360, 40)
+    assert send(3, T + 50, now=T + 40) == Charged(40, 0)

@@ -8,10 +8,11 @@ from discord import app_commands
 from discord.ext import tasks
 
 from .focus import FocusTimers
-from .focus_discord import PresentView, Rooms
+from .focus_discord import Notices, PresentView, Rooms, texting_text
 from .periods import Period, period_start
 from .render import leaderboard_text, member_text
 from .store import Store, Total, VoiceState
+from .texting import Warned, judge
 from .tracker import Tracker
 
 log = logging.getLogger(__name__)
@@ -63,11 +64,13 @@ class GujjarBot(discord.Client):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.voice_states = True
-        super().__init__(intents=intents)
+        intents.guild_messages = True  # who posted and where, not what they wrote
+        super().__init__(intents=intents, max_messages=None)
         self.store = store
         self.tracker = Tracker(store)
         self.timers = FocusTimers(store)
         self.rooms = Rooms(self)
+        self.notices = Notices()
         self.tree = Tree(self)
         self.connected = False
         add_commands(self)
@@ -85,6 +88,7 @@ class GujjarBot(discord.Client):
         self.tick_timers.cancel()
         self._save()
         await self.rooms.settle()
+        await self.notices.close()
         await super().close()
 
     @tasks.loop(seconds=60)
@@ -160,6 +164,23 @@ class GujjarBot(discord.Client):
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         self.tracker.stop_guild(guild.id, unix_now())
         self.rooms.sync(guild.id, unix_now())
+
+    async def on_message(self, message: discord.Message) -> None:
+        # Never read what a message says, only who sent it, where and when.
+        if message.guild is None or message.author.bot or message.webhook_id is not None:
+            return
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
+        channel, user_id, now = message.channel, message.author.id, unix_now()
+        if self.store.focus_room(channel.id) is None:
+            return
+        self.tracker.save(now)
+        sent_at = int(message.created_at.timestamp())
+        result = judge(self.store, message.guild.id, channel.id, user_id, message.id, sent_at, now)
+        if isinstance(result, Warned):
+            self.notices.warn(channel, texting_text(user_id, result))
+        elif result is not None:
+            self.notices.show(channel, user_id, texting_text(user_id, result))
 
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         self.rooms.show(self.timers.remove_room(channel.id, unix_now()))

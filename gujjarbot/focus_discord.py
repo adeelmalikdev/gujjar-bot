@@ -2,12 +2,14 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Coroutine, Iterable
+from dataclasses import dataclass
 
 import aiohttp
 import discord
 
 from .focus import Event, PhaseStarted, TimerStopped
 from .store import FocusRoom
+from .texting import Charged, Warned
 
 log = logging.getLogger(__name__)
 
@@ -17,6 +19,8 @@ ONLY_PEOPLE = discord.AllowedMentions(everyone=False, roles=False, users=True, r
 MOST_PEOPLE = 30
 MOST_NAMED = 20
 CLOSING_SECONDS = 5
+NOTICE_SECONDS = 30
+EDIT_EVERY = 2
 
 
 def points_text(seconds: int) -> str:
@@ -62,6 +66,17 @@ def round_text(event: PhaseStarted, room: FocusRoom, penalised: bool, can_remove
         else:
             lines.append(f"{gone} missed {missed}.")
     return "\n".join(lines)
+
+
+def texting_text(user_id: int, result: Warned | Charged) -> str:
+    if isinstance(result, Warned):
+        return (
+            f"<@{user_id}>, no texting during focus. This is your one warning today. "
+            f"From now on each message costs {points_text(result.penalty_seconds)}."
+        )
+    if not result.seconds:
+        return f"<@{user_id}>, you're at 0 points. Please stop texting until the break."
+    return f"<@{user_id}>, that cost {points_text(result.seconds)}. You have {points_text(result.left)} left."
 
 
 class PresentView(discord.ui.View):
@@ -170,3 +185,79 @@ class Rooms:
                 await member.move_to(None, reason="Missed too many focus rounds in a row")
         except DISCORD_ERRORS:
             log.warning("Could not remove member %d from channel %d", user_id, channel.id, exc_info=True)
+
+
+@dataclass
+class _Notice:
+    text: str
+    until: float
+
+
+class Notices:
+    """Tells people what texting cost them, with one short-lived message each."""
+
+    def __init__(self):
+        self._notices: dict[tuple[int, int], _Notice] = {}  # by channel and member
+        self._tasks: set[asyncio.Task] = set()
+
+    def warn(self, channel: discord.abc.Messageable, text: str) -> None:
+        """Send a message that stays."""
+        self._start(self._send(channel, text))
+
+    def show(self, channel: discord.abc.Messageable, user_id: int, text: str) -> None:
+        """Show this for a while, in place of the member's last notice if it's still up."""
+        until = asyncio.get_running_loop().time() + NOTICE_SECONDS
+        notice = self._notices.get((channel.id, user_id))
+        if notice is not None:
+            notice.text, notice.until = text, until
+            return
+        notice = self._notices[channel.id, user_id] = _Notice(text, until)
+        self._start(self._run(channel, user_id, notice))
+
+    async def close(self) -> None:
+        """Take down every notice now."""
+        for task in self._tasks:
+            task.cancel()
+        if self._tasks:
+            await asyncio.wait(self._tasks, timeout=CLOSING_SECONDS)
+
+    def _start(self, work: Coroutine) -> None:
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _send(self, channel: discord.abc.Messageable, text: str) -> discord.Message | None:
+        try:
+            return await channel.send(text, allowed_mentions=ONLY_PEOPLE)
+        except DISCORD_ERRORS:
+            log.warning("Could not send a notice in channel %d", channel.id, exc_info=True)
+            return None
+
+    async def _run(self, channel: discord.abc.Messageable, user_id: int, notice: _Notice) -> None:
+        message = None
+        try:
+            shown = notice.text
+            message = await self._send(channel, shown)
+            while message and (left := notice.until - asyncio.get_running_loop().time()) > 0:
+                await asyncio.sleep(min(left, EDIT_EVERY))
+                if notice.text != shown:
+                    shown = notice.text
+                    await self._edit(message, shown)
+        finally:
+            del self._notices[channel.id, user_id]  # first, so the next message gets a new notice
+            if message:
+                await self._delete(message)
+
+    async def _edit(self, message: discord.Message, text: str) -> None:
+        try:
+            await message.edit(content=text, allowed_mentions=ONLY_PEOPLE)
+        except DISCORD_ERRORS:
+            log.warning("Could not update a notice", exc_info=True)
+
+    async def _delete(self, message: discord.Message) -> None:
+        try:
+            await message.delete()
+        except discord.NotFound:
+            pass
+        except DISCORD_ERRORS:
+            log.warning("Could not delete a notice", exc_info=True)

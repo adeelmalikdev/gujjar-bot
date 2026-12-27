@@ -31,7 +31,8 @@ def judge(
     if not store.warned(channel_id, user_id, today, sent_at + 1):
         recorded = store.add_texting(message_id, guild_id, channel_id, user_id, sent_at, True, 0)
         return Warned(room.penalty_seconds) if recorded else None
-    balance = store.balance(guild_id, user_id, now + 1)
+    # Discord's clock can be a little ahead of ours.
+    balance = store.balance(guild_id, user_id, max(now, sent_at) + 1)
     cost = min(room.penalty_seconds, balance)
     recorded = store.add_texting(message_id, guild_id, channel_id, user_id, sent_at, False, cost)
     return Charged(cost, balance - cost) if recorded else None

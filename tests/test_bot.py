@@ -243,7 +243,7 @@ def test_saving_carries_on_after_an_error(bot, monkeypatch, caplog):
 
 
 def test_only_needed_intents(bot):
-    assert {name for name, on in bot.intents if on} == {"guilds", "voice_states"}
+    assert {name for name, on in bot.intents if on} == {"guilds", "voice_states", "guild_messages"}
 
 
 def test_commands_are_registered(bot):
