@@ -1,0 +1,59 @@
+# Launch guide
+
+Work through this in order. Steps marked **Ask** change an AWS account, so whoever is helping must get the owner's yes at that moment.
+
+## 1. Create the bot and try it privately
+
+- [ ] Create Gujjar Bot in the Discord Developer Portal, following the [README](../README.md). Upload its avatar and banner there.
+- [ ] Add it to a private test server and run it on your own computer.
+- [ ] Test with a real camera and screen share. Check `/credibility-points` after each:
+  - [ ] camera only
+  - [ ] screen only
+  - [ ] both at once, which should count once
+  - [ ] voice only, which should earn nothing
+  - [ ] a channel excluded with `/credibility-channels`
+  - [ ] stopping and restarting the bot while your camera is on
+
+Stop the copy on your computer before you start the server. Two copies with one token would record separate histories.
+
+## 2. Prepare AWS
+
+- [ ] Turn on MFA for the root login, create a limited login, and use that one from here on.
+- [ ] **Ask:** create a Lightsail server with Ubuntu 24.04 in Mumbai (`ap-south-1`), plan `micro_3_1` (1 GB, $7 a month). In its firewall, allow SSH only.
+- [ ] **Ask:** create a budget alert, and set a reminder a few weeks before any AWS credits run out.
+
+## 3. Install
+
+- [ ] In Lightsail, open the server's browser terminal and run:
+
+  ```
+  git clone https://github.com/adeelmalikdev/gujjar-bot.git
+  cd gujjar-bot
+  sudo bash deploy/install.sh
+  ```
+
+- [ ] Paste the token when it asks. Never send the token in a chat.
+
+## 4. Go live
+
+- [ ] Tell members what is recorded: IDs, display names, voice channels and session times, never video.
+- [ ] Add the bot to the study server, then exclude the channels that aren't for studying with `/credibility-channels`. All-time points start from this day.
+
+## Looking after it
+
+| To | Run on the server |
+|---|---|
+| See the log | `sudo journalctl -u gujjarbot -f` |
+| Update the bot | `cd ~/gujjar-bot && git pull && sudo bash deploy/install.sh` |
+| Change the token | `sudo rm /opt/gujjarbot/.env`, then run `install.sh` again |
+| See the backups | `sudo ls /var/lib/gujjarbot/backups` |
+
+The points live in `/var/lib/gujjarbot/credibility.db`. A copy is made every day and the newest 7 are kept, on the same server.
+
+To go back to a backup:
+
+```
+sudo systemctl stop gujjarbot
+sudo -u gujjarbot cp /var/lib/gujjarbot/backups/credibility-YYYY-MM-DD.db /var/lib/gujjarbot/credibility.db
+sudo systemctl start gujjarbot
+```
