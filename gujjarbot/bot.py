@@ -7,6 +7,8 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+from .focus import FocusTimers
+from .focus_discord import PresentView, Rooms
 from .periods import Period, period_start
 from .render import leaderboard_text, member_text
 from .store import Store, Total, VoiceState
@@ -64,6 +66,8 @@ class GujjarBot(discord.Client):
         super().__init__(intents=intents)
         self.store = store
         self.tracker = Tracker(store)
+        self.timers = FocusTimers(store)
+        self.rooms = Rooms(self)
         self.tree = Tree(self)
         self.connected = False
         add_commands(self)
@@ -71,12 +75,16 @@ class GujjarBot(discord.Client):
     # Startup and shutdown
 
     async def setup_hook(self) -> None:
+        self.add_view(PresentView())
         await self.tree.sync()
         self.save_every_minute.start()
+        self.tick_timers.start()
 
     async def close(self) -> None:
         self.save_every_minute.cancel()
+        self.tick_timers.cancel()
         self._save()
+        await self.rooms.settle()
         await super().close()
 
     @tasks.loop(seconds=60)
@@ -89,6 +97,18 @@ class GujjarBot(discord.Client):
         except Exception:  # an error here would stop the loop, or the shutdown, halfway
             log.exception("Could not save")
 
+    @tasks.loop(seconds=1)
+    async def tick_timers(self) -> None:
+        try:
+            self.rooms.show(self.timers.tick(unix_now()))
+        except Exception:  # an error here would stop the loop
+            log.exception("Could not run the timers")
+
+    def _restart_timers(self) -> None:
+        guild_ids = {room.guild_id for room in self.store.focus_rooms()}
+        people = {guild_id: self.tracker.people(guild_id) for guild_id in guild_ids}
+        self.rooms.show(self.timers.start_over(people, unix_now(), self.connected))
+
     # Events
 
     async def on_connect(self) -> None:
@@ -100,6 +120,7 @@ class GujjarBot(discord.Client):
         # No awaits from here on, so nobody can move while the states are read.
         states = [state for guild in guilds for state in self._read_voice(guild, fetched[guild.id])]
         self.tracker.start_over(states, unix_now(), self.connected)
+        self._restart_timers()
         log.info("Ready in %d servers, with %d members in voice", len(guilds), len(states))
 
     async def on_voice_state_update(
@@ -108,18 +129,22 @@ class GujjarBot(discord.Client):
         guild = member.guild
         state = to_state(guild.id, member.id, member.display_name, member.bot, after, _afk_id(guild))
         self.tracker.update(guild.id, member.id, state, unix_now())
+        self.rooms.sync(guild.id, unix_now())
 
     async def on_disconnect(self) -> None:
         self.connected = False
         self.tracker.pause(unix_now())
+        self.timers.pause(unix_now())
 
     async def on_resumed(self) -> None:
         self.connected = True
         self.tracker.resume(unix_now())
+        self._restart_timers()
 
     async def on_guild_available(self, guild: discord.Guild) -> None:
         fetched = await self._fetch_missing(guild)
         self.tracker.start_guild(guild.id, self._read_voice(guild, fetched), unix_now())
+        self.rooms.sync(guild.id, unix_now())
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         await self.on_guild_available(guild)
@@ -130,9 +155,14 @@ class GujjarBot(discord.Client):
 
     async def on_guild_unavailable(self, guild: discord.Guild) -> None:
         self.tracker.stop_guild(guild.id, unix_now())
+        self.rooms.sync(guild.id, unix_now())
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         self.tracker.stop_guild(guild.id, unix_now())
+        self.rooms.sync(guild.id, unix_now())
+
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        self.rooms.show(self.timers.remove_room(channel.id, unix_now()))
 
     async def _fetch_missing(self, guild: discord.Guild) -> dict[int, discord.Member]:
         """Members in voice whom discord.py hasn't cached, by id."""
