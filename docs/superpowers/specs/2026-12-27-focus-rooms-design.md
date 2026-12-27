@@ -39,7 +39,7 @@ An admin sets up each voice channel separately with `/focus-room`:
 | Penalty per message | 0 to 1 point, in steps of 0.1 | 0.1 |
 
 - The presence limit is how many focus rounds in a row someone can miss before they're removed. It can be 2 to 10, or 0 to turn the check off, and starts at 3. **(proposed; 3 and "0 is off" match LionBot)**
-- A penalty of 0 turns penalties and warnings off for that room. **(proposed)**
+- A penalty of 0 turns penalties and texting warnings off for that room. **(proposed)**
 - Setting a room again changes it. New times apply from the next round, and a new penalty applies at once. **(proposed)**
 - Removing a room stops its timer. Focus time and penalties already recorded stay. **(proposed)**
 - Stage channels and the AFK channel can't be focus rooms. **(proposed)**
