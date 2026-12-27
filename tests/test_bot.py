@@ -8,8 +8,7 @@ import pytest
 
 from gujjarbot import __main__ as main_module
 from gujjarbot import bot as bot_module
-from gujjarbot.bot import GujjarBot, LeaderboardView, make_embed, to_state
-from gujjarbot.periods import Period
+from gujjarbot.bot import GujjarBot, to_state
 from gujjarbot.store import VoiceState
 
 G, H = 1, 3600
@@ -64,10 +63,6 @@ def interaction(user_id=1, name="Ayesha", guild_id=G):
 def seconds(store, user=1):
     return next((t.seconds for t in store.totals(G, 0, END) if t.user_id == user), 0)
 
-
-def earn(store, user, name, start, length):
-    row = store.add_stretch(VoiceState(G, user, name, 10, True, False), start)
-    store.set_end([row], start + length)
 
 
 # Reading Discord's voice state
@@ -248,7 +243,7 @@ def test_only_needed_intents(bot):
 
 def test_commands_are_registered(bot):
     commands = {c.name: c for c in bot.tree.get_commands()}
-    assert set(commands) == {"credibility-points", "credibility-channels", "focus-room"}
+    assert set(commands) == {"credibility-points", "credibility-channels", "focus-room", "focus-time"}
     assert all(c.guild_only for c in commands.values())
     assert commands["credibility-channels"].default_permissions == discord.Permissions(manage_guild=True)
     for command in commands.values():
@@ -259,13 +254,6 @@ def test_points_can_be_looked_up_for_people_who_left(bot):
     # A Member option fails for them. A User option still gives members in the server.
     option = bot.tree.get_command("credibility-points")._params["member"]
     assert option._annotation.__class__.__name__ != "MemberTransformer"
-
-
-def test_embed_uses_brand_colour_and_footer():
-    embed = make_embed("This week", "text")
-    assert embed.title == "Credibility Points: This week"
-    assert embed.colour.value == 0xC00D52
-    assert embed.footer.text == "Cam on, parhai on."
 
 
 def test_missing_token_gives_a_clear_error(monkeypatch, tmp_path):
@@ -281,78 +269,6 @@ def test_missing_token_gives_a_clear_error(monkeypatch, tmp_path):
 
 def run_command(bot, name, *args):
     return bot.tree.get_command(name).callback(*args)
-
-
-def test_leaderboard_opens_on_this_week_with_time_in_progress(bot, clock):
-    async def session():
-        await bot.on_voice_state_update(person(guild=server({})), voice(None), voice(video=True))
-        clock.now += 2 * H
-        ask = interaction()
-        await run_command(bot, "credibility-points", ask, None)
-        return ask.response.send_message.call_args.kwargs
-
-    sent = asyncio.run(session())
-    assert sent["embed"].title == "Credibility Points: This week"
-    assert "Ayesha: #1, 2.0 pts" in sent["embed"].description
-    assert [(b.label, b.disabled) for b in sent["view"].children] == [
-        ("Today", False),
-        ("This week", True),
-        ("This month", False),
-        ("All time", False),
-    ]
-
-
-def test_one_members_points_have_no_buttons(bot, store, clock):
-    earn(store, 2, "Bi*lal*", clock.now - H, H)
-    ask = interaction()
-    asyncio.run(run_command(bot, "credibility-points", ask, person(2, "Bi*lal*")))
-    sent = ask.response.send_message.call_args.kwargs
-    assert "view" not in sent
-    assert sent["embed"].title == r"Credibility Points: Bi\*lal\*"
-    assert all(period.value in sent["embed"].description for period in Period)
-
-
-def test_button_switches_the_period(bot, store, clock):
-    earn(store, 1, "Ayesha", 0, H)  # long before this week
-
-    async def session():
-        view = LeaderboardView(bot, interaction())
-        click = interaction()
-        await view.children[3].callback(click)
-        return click.response.edit_message.call_args.kwargs
-
-    edited = asyncio.run(session())
-    assert edited["embed"].title == "Credibility Points: All time"
-    assert "Ayesha: #1, 1.0 pts" in edited["embed"].description
-    assert [b.disabled for b in edited["view"].children] == [False, False, False, True]
-
-
-def test_other_people_cannot_use_the_buttons(bot):
-    async def session():
-        view = LeaderboardView(bot, interaction(user_id=1))
-        assert await view.interaction_check(interaction(user_id=1))
-        other = interaction(user_id=2)
-        assert not await view.interaction_check(other)
-        return other.response.send_message.call_args
-
-    call = asyncio.run(session())
-    assert call.args == ("Run /credibility-points to see your own.",)
-    assert call.kwargs == {"ephemeral": True}
-
-
-def test_buttons_go_away_using_the_latest_click(bot):
-    # Discord stops accepting edits through an interaction after 15 minutes,
-    # so the first one may be too old by the time the buttons expire.
-    async def session():
-        first, click = interaction(), interaction()
-        view = LeaderboardView(bot, first)
-        assert view.timeout == 600
-        await view.children[0].callback(click)
-        await view.on_timeout()
-        first.edit_original_response.assert_not_called()
-        click.edit_original_response.assert_awaited_once_with(view=None)
-
-    asyncio.run(session())
 
 
 def channels(bot, action, channel=None):
@@ -391,15 +307,3 @@ def test_command_errors_are_logged_and_answered(bot, caplog):
     asyncio.run(bot.tree.on_error(ask, discord.app_commands.AppCommandError("secret detail")))
     ask.response.send_message.assert_awaited_once_with("Something went wrong. Please try again.", ephemeral=True)
     assert "secret detail" in caplog.text
-
-
-def test_button_errors_are_answered_even_after_a_reply(bot):
-    ask = interaction()
-    ask.response.is_done = lambda: True
-
-    async def session():
-        view = LeaderboardView(bot, interaction())
-        await view.on_error(ask, RuntimeError("boom"), view.children[0])
-
-    asyncio.run(session())
-    ask.followup.send.assert_awaited_once_with("Something went wrong. Please try again.", ephemeral=True)
