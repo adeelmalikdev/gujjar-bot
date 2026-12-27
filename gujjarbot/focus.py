@@ -1,10 +1,11 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .store import SavedTimer, Store
 
 EMPTY_FOR = 60  # seconds a room can be empty before its timer stops
 COMES_BACK_WITHIN = 300  # seconds the bot can be away and still carry on a timer
 SAVE_EVERY = 60
+ON_TIME = 5  # a round that starts later than this isn't used for presence
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,10 @@ class _Timer:
     start: int
     end: int
     round_id: int | None
-    people: set[int] = field(default_factory=set)
+    people: set[int]
+    stayed: set[int]  # in the room since the phase started
+    pressed: set[int] = field(default_factory=set)
+    whole: bool = True  # the bot has seen all of this phase
     empty_since: int | None = None
 
 
@@ -80,6 +84,15 @@ class FocusTimers:
             self._seen(now)
         return events
 
+    def present(self, channel_id: int, user_id: int) -> bool:
+        """Mark someone present. False if no focus round is running or they aren't in the room."""
+        timer = self._timers.get(channel_id)
+        if timer is None or not timer.focus or user_id not in timer.people:
+            return False
+        timer.pressed.add(user_id)
+        self._store.set_misses(channel_id, user_id, 0)
+        return True
+
     def remove_room(self, channel_id: int, now: int) -> list[Event]:
         self._store.remove_focus_room(channel_id)
         timer = self._timers.get(channel_id)
@@ -100,7 +113,17 @@ class FocusTimers:
         events = []
         for saved in self._store.timers():
             here = set(people.get(saved.guild_id, {}).get(saved.channel_id, ()))
-            timer = _Timer(saved.guild_id, saved.channel_id, saved.focus, saved.start, saved.end, saved.round_id, here)
+            timer = _Timer(
+                saved.guild_id,
+                saved.channel_id,
+                saved.focus,
+                saved.start,
+                saved.end,
+                saved.round_id,
+                people=here,
+                stayed=set(here),
+                whole=False,
+            )
             if here and now - saved.seen_at <= COMES_BACK_WITHIN and self._store.focus_room(saved.channel_id):
                 self._timers[saved.channel_id] = timer
             else:
@@ -118,6 +141,7 @@ class FocusTimers:
 
     def _update_people(self, timer: _Timer, here: set[int], now: int) -> None:
         timer.people = here
+        timer.stayed &= here
         if here:
             timer.empty_since = None
         elif timer.empty_since is None:
@@ -128,17 +152,44 @@ class FocusTimers:
         end = start + 60 * (room.focus_minutes if focus else room.break_minutes)
         round_id = self._store.add_round(guild_id, channel_id, start, end) if focus else None
         self._store.save_timer(SavedTimer(channel_id, guild_id, focus, start, end, round_id, start))
-        self._timers[channel_id] = _Timer(guild_id, channel_id, focus, start, end, round_id, people)
-        return PhaseStarted(guild_id, channel_id, focus, end, frozenset(people))
+        self._timers[channel_id] = _Timer(guild_id, channel_id, focus, start, end, round_id, people, set(people))
+        warned = self._close_to_removal(channel_id, room.presence_limit) & people if focus else set()
+        return PhaseStarted(guild_id, channel_id, focus, end, frozenset(people), frozenset(warned))
 
     def _catch_up(self, timer: _Timer, now: int) -> PhaseStarted:
         """Move to the phase running at `now`, keeping to the planned times."""
+        removed: set[int] = set()
         while now >= timer.end:
-            empty_since = timer.empty_since
+            missed = self._mark_missed(timer) if timer.focus else set()
             event = self._begin(timer.guild_id, timer.channel_id, not timer.focus, timer.end, timer.people)
-            timer = self._timers[timer.channel_id]
-            timer.empty_since = empty_since
-        return event
+            following = self._timers[timer.channel_id]
+            following.empty_since = timer.empty_since
+            following.whole = now - following.start <= ON_TIME
+            if missed:
+                limit = self._store.focus_room(timer.channel_id).presence_limit
+                misses = self._store.misses(timer.channel_id)
+                out = {user_id for user_id in missed if misses[user_id] >= limit}
+                for user_id in out:
+                    self._store.set_misses(timer.channel_id, user_id, 0)
+                removed |= out
+                event = replace(event, warned=frozenset(missed & self._close_to_removal(timer.channel_id, limit)))
+            timer = following
+        return replace(event, removed=frozenset(removed))
+
+    def _mark_missed(self, timer: _Timer) -> set[int]:
+        """Add a missed round for everyone who stayed for all of it without pressing Present."""
+        if not timer.whole or not self._store.focus_room(timer.channel_id).presence_limit:
+            return set()
+        misses = self._store.misses(timer.channel_id)
+        missed = timer.stayed - timer.pressed
+        for user_id in missed:
+            self._store.set_misses(timer.channel_id, user_id, misses.get(user_id, 0) + 1)
+        return missed
+
+    def _close_to_removal(self, channel_id: int, limit: int) -> set[int]:
+        if not limit:
+            return set()
+        return {user_id for user_id, count in self._store.misses(channel_id).items() if count >= limit - 1}
 
     def _stop(self, timer: _Timer, now: int) -> TimerStopped:
         if timer.round_id is not None:
