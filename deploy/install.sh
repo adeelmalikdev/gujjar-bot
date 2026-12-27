@@ -18,9 +18,9 @@ if [ "$source_dir" = "$app" ]; then
 fi
 
 echo "Installing system packages..."
-# A new server may still be running its own updates, so wait for those.
+# Pillow uses libfribidi0 to join Urdu letters. A new server may still be running its own updates, so wait for those.
 apt-get -o DPkg::Lock::Timeout=300 update -qq
-apt-get -o DPkg::Lock::Timeout=300 install -y -qq python3-venv sqlite3 cron >/dev/null
+apt-get -o DPkg::Lock::Timeout=300 install -y -qq python3-venv sqlite3 cron libfribidi0 >/dev/null
 
 id gujjarbot >/dev/null 2>&1 || useradd --system --home-dir "$data" --shell /usr/sbin/nologin gujjarbot
 install -d "$app"
@@ -36,6 +36,11 @@ if [ ! -f "$app/.env" ]; then
     unset token
     chown gujjarbot:gujjarbot "$app/.env.new"
     mv "$app/.env.new" "$app/.env"
+fi
+
+if [ -f "$data/credibility.db" ]; then
+    echo "Backing up the points..."
+    bash "$source_dir/deploy/backup.sh"
 fi
 
 echo "Installing the bot..."

@@ -39,6 +39,22 @@ Stop the copy on your computer before you start the server. Two copies with one 
 - [ ] Tell members what is recorded: IDs, display names, voice channels and session times, never video.
 - [ ] Add the bot to the study server, then exclude the channels that aren't for studying with `/credibility-channels`. All-time points start from this day.
 
+## Update to v2
+
+Version 2 adds focus rooms, texting penalties, the Present button and image leaderboards. **Ask** before step 1 and step 5, because they change the running bot and the study server.
+
+1. [ ] Merge the pull request, then run the update command below on the server. It backs up the points first.
+2. [ ] In the private test server, open the bot's role and switch on **Attach Files**, **Connect** and **Move Members**.
+3. [ ] Set up two focus rooms there with short, different times, such as 2 minutes of focus and 1 of break. With two accounts, check that:
+   - [ ] joining an empty room starts focus, and joining late doesn't change the timer
+   - [ ] the first message in focus warns, the second costs points, and one in a break is free
+   - [ ] someone who never presses Present is warned after 2 rounds and removed after 3
+   - [ ] each room keeps its own times and penalty
+   - [ ] both leaderboards show as images with every button, including a name in Urdu
+   - [ ] restarting the bot during a round (`sudo systemctl restart gujjarbot`) keeps the timer, and points stay the same
+4. [ ] Tell members about penalties, the Present button and what's recorded.
+5. [ ] In the study server, switch on the same permissions and set up the rooms with `/focus-room`.
+
 ## Looking after it
 
 | To | Run on the server |
