@@ -1,4 +1,4 @@
-# Gujjar Bot v2: focus rooms, texting penalties and image leaderboards
+# Gujjar Bot v2: focus rooms, penalties, presence checks and image leaderboards
 
 Status: waiting for approval. Nothing here is built yet.
 
@@ -10,11 +10,12 @@ Points should mean focused study, not just a camera being on. Today someone can 
 
 ## Goals
 
-1. Turn any voice channel into a pomodoro room, set up channel by channel with its own focus time, break time and penalty.
+1. Turn any voice channel into a pomodoro room, set up channel by channel with its own focus time, break time, penalty and presence limit.
 2. Start the timer by itself when the first person joins.
 3. Take credibility points from people who text in the room's chat during focus.
-4. Rank members by time spent in focus rooms, with or without a camera.
-5. Show both leaderboards as images, in the style of LionBot's, for today, this week, this month and all time.
+4. Ask people to mark themselves present in each focus round. Warn those who don't, then remove them from the voice channel.
+5. Rank members by time spent in focus rooms, with or without a camera.
+6. Show both leaderboards as images, in the style of LionBot's, for today, this week, this month and all time.
 
 ## Not in this version
 
@@ -37,6 +38,7 @@ An admin sets up each voice channel separately with `/focus-room`:
 | Break minutes | 1 to 60 | none, must be given |
 | Penalty per message | 0 to 1 point, in steps of 0.1 | 0.1 |
 
+- The presence limit is how many focus rounds in a row someone can miss before they're removed. It can be 2 to 10, or 0 to turn the check off, and starts at 3. **(proposed; 3 and "0 is off" match LionBot)**
 - A penalty of 0 turns penalties and warnings off for that room. **(proposed)**
 - Setting a room again changes it. New times apply from the next round, and a new penalty applies at once. **(proposed)**
 - Removing a room stops its timer. Focus time and penalties already recorded stay. **(proposed)**
@@ -53,16 +55,29 @@ An admin sets up each voice channel separately with `/focus-room`:
 ```
 Focus until 5:25 PM (in 25 minutes). @Ayesha @Bilal
 No texting: each message costs 0.1 points after one warning.
+[ Present ]
 ```
 
-### Warnings and penalties
+### Presence check
+
+[LionBot's guide](https://www.lionbot.org/guides/pomodoro-bot-discord) describes its version like this: each focus message has a Present button that members press to show they're active, and someone who misses too many cycles is removed from voice. The default is 3 missed cycles, and 0 turns removal off. The guide doesn't describe the warning, how misses reset, or what happens on rejoining, so those rules below are ours. We copy the behaviour, not LionBot's code.
+
+- Every focus message has a **Present** button. People in the room can press it at any time during the round, and only they can see the reply. Pressing it isn't texting, so it's free.
+- Everyone in the room has to press it once per focus round, even with a camera on. Breaks don't need it. **(proposed)**
+- A round counts as missed only if the person was in the room for all of it and didn't press. Late joiners are safe until the next round. **(proposed)**
+- Pressing Present clears the person's missed rounds. So does being removed, or the room's timer stopping. Leaving and coming back doesn't. **(proposed)**
+- The person gets a warning when one more miss would remove them. With a limit of 3, they're warned after the second missed round and removed at the end of the third. The warning mentions them in the room's chat when the break starts, and the next focus message repeats it. **(proposed)**
+- A removed person can rejoin straight away and keeps their points and focus time. **(proposed)**
+- If the bot was offline for any part of a round, nobody is marked as missing it. Missed rounds are saved, so a restart doesn't clear them. **(proposed)**
+
+### Texting warnings and penalties
 
 - The first message during focus gets a warning. After that, every message costs the room's penalty. It adds up until the person has zero points.
 - Each person gets one warning a day in each room. The day starts at midnight Pakistan time. **(proposed)**
 - Every message costs the same amount. The cost of one message doesn't grow. **(proposed)**
 - "Zero" means all-time points. A person who has fewer points left than the penalty loses only what's left. At zero, nothing more is taken and nothing is owed later. **(proposed)**
 - Anyone who posts in the room's chat during focus is included, even if they aren't in voice. Otherwise leaving voice to text would be free. Admins are included too. **(proposed)**
-- Messages from bots, webhooks and Discord itself don't count. Neither do reactions, edits or slash commands. Deleting a message doesn't undo its penalty. **(proposed)**
+- Messages from bots, webhooks and Discord itself don't count. Neither do reactions, edits, button presses or slash commands. Deleting a message doesn't undo its penalty. **(proposed)**
 - What decides is the time Discord gives the message, compared with the round it fell in. A message sent during a break is always free. **(proposed)**
 - The warning stays in the chat. A penalty notice says what was lost and what's left, and disappears after 30 seconds. Each person has at most one notice showing, updated if they keep texting. **(proposed)**
 
@@ -87,7 +102,7 @@ Example: Zainab earns 4.9 points this week and sends 9 messages during focus on 
 
 | Command | Who | What it does |
 |---|---|---|
-| `/focus-room` | Manage Server | Set up a room, remove one, or list them. Takes the action, channel, focus minutes, break minutes and penalty |
+| `/focus-room` | Manage Server | Set up a room, remove one, or list them. Takes the action, channel, focus minutes, break minutes, penalty and presence limit |
 | `/focus-time` | Everyone | The focus time leaderboard as an image, with buttons for today, this week, this month and all time |
 | `/focus-time member` | Everyone | One person's focus time for all four periods, as text |
 | `/credibility-points` | Everyone | As now with the same four buttons, but as an image and with penalties taken off |
@@ -116,12 +131,12 @@ The look follows the two mockups sent with this design: dark aubergine backgroun
 ## Discord access
 
 - The bot also needs to be told when messages are posted. This isn't one of Discord's three restricted settings, and those stay off. Discord then leaves out the text of ordinary messages. It does include the text when a message mentions the bot or replies to it, so the bot must never log or store message text.
-- It needs one more permission, **Attach Files**. An admin can switch it on in the bot's role, and until then the text board is used.
+- It needs two more permissions, which an admin can switch on in the bot's role. **Attach Files** is for the images, and until it's on the text board is used. **Move Members** is for removing people from voice, and until it's on the bot only warns.
 - In each focus room it needs View Channel, Connect and Send Messages. `/focus-room` checks these and says what's missing. The bot never joins voice.
 
 ## Privacy
 
-New things stored: which channels are focus rooms, when rounds ran, and for each warning or penalty the member, channel, time and amount. Members should be told before this is switched on, and the README lists it.
+New things stored: which channels are focus rooms, when rounds ran, and for each warning, penalty or missed round the member, channel, time and amount. Members should be told before this is switched on, and the README lists it.
 
 ## Ways to build it
 
@@ -153,4 +168,5 @@ For images, we draw them in Python with Pillow. It runs inside the bot, and its 
 5. An hour in a room set to 25 and 5 gives 50 minutes of focus time, with no camera.
 6. Both boards match the mockups, with an Urdu name and a missing profile photo.
 7. Restarting the bot mid-round keeps the timer, and existing points don't change.
-8. All of it is tried in the private test server with real accounts before the study server.
+8. With a limit of 3, someone who never presses Present is warned after the second round and removed at the end of the third. Someone who presses it in the second round isn't.
+9. All of it is tried in the private test server with real accounts before the study server.
