@@ -86,8 +86,23 @@ def test_member_text_lists_all_four_periods():
     lines = text.splitlines()
     assert lines[0] == lines[-1] == "```"
     assert [line.split() for line in lines[1:-1]] == [
-        ["Today", "0.0", "pts", "camera", "0h", "screen", "0h", "no", "rank"],
-        ["This", "week", "2.0", "pts", "camera", "2h", "screen", "1h", "#1"],
-        ["This", "month", "2.0", "pts", "camera", "2h", "screen", "1h", "#2"],
-        ["All", "time", "2.0", "pts", "camera", "2h", "screen", "1h", "#2"],
+        ["Today", "0.0", "pts", "camera", "0h", "screen", "0h", "no", "rank", "texting", "0"],
+        ["This", "week", "2.0", "pts", "camera", "2h", "screen", "1h", "#1", "texting", "0"],
+        ["This", "month", "2.0", "pts", "camera", "2h", "screen", "1h", "#2", "texting", "0"],
+        ["All", "time", "2.0", "pts", "camera", "2h", "screen", "1h", "#2", "texting", "0"],
     ]
+
+
+def test_penalties_get_a_column_when_someone_has_one():
+    text = leaderboard_text([Total(1, "Zainab", 14760, 17640, 0, 2880), Total(2, "Omar", H, H, 0)], 1, "Zainab")
+    zainab, omar = rows_of(text)
+    assert zainab.split()[1:4] == ["Zainab", "4.1", "pts"]
+    assert zainab.endswith("texting -0.8")
+    assert omar.endswith("texting 0")
+
+
+def test_member_text_always_shows_penalties():
+    text = member_text(1, {Period.TODAY: [], Period.ALL: [Total(1, "Zainab", 14760, 17640, 0, 2880)]})
+    today, all_time = text.splitlines()[1:-1]
+    assert today.endswith("texting 0")
+    assert "texting -0.8" in all_time

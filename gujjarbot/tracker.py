@@ -64,6 +64,14 @@ class Tracker:
     def stop_guild(self, guild_id: int, now: int) -> None:
         self._end([key for key in self._open if key[0] == guild_id], now)
 
+    def people(self, guild_id: int) -> dict[int, set[int]]:
+        """Who is in each of a server's voice channels now."""
+        channels: dict[int, set[int]] = {}
+        for _, state in self._open.values():
+            if state.guild_id == guild_id:
+                channels.setdefault(state.channel_id, set()).add(state.user_id)
+        return channels
+
     def _row_ids(self) -> list[int]:
         return [row_id for row_id, _ in self._open.values()]
 

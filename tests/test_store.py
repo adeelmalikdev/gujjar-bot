@@ -1,16 +1,5 @@
-from gujjarbot.store import Store, VoiceState
-from helpers import at
-
-H = 3600
-GUILD = 1
-END = at("2030-01-01 00:00")
-
-
-def add(store, start, end, camera=False, screen=False, user=1, channel=10, guild=GUILD, name=None):
-    state = VoiceState(guild, user, name or f"user{user}", channel, camera, screen)
-    row = store.add_stretch(state, start)
-    store.set_end([row], end)
-    return row
+from gujjarbot.store import Store
+from helpers import END, GUILD, H, add, at
 
 
 def totals_for(store, since=0, until=END, guild=GUILD):
@@ -100,3 +89,94 @@ def test_data_survives_reopening(tmp_path):
     second = Store(path)
     assert before and second.totals(GUILD, 0, END) == before
     second.close()
+
+
+# Penalties
+
+
+def fine(store, seconds, at=H, user=1, channel=10, message=1, warning=False):
+    return store.add_texting(message, GUILD, channel, user, at, warning, seconds)
+
+
+def test_penalty_comes_off_the_points(store):
+    add(store, 0, 2 * H, camera=True)
+    assert fine(store, 360)
+    t = totals_for(store)[1]
+    assert (t.seconds, t.penalty_seconds, t.camera_seconds) == (2 * H - 360, 360, 2 * H)
+
+
+def test_several_penalties_do_not_multiply_the_hours(store):
+    add(store, 0, H, camera=True)
+    add(store, H, 2 * H, screen=True)
+    for message in range(3):
+        fine(store, 360, message=message)
+    t = totals_for(store)[1]
+    assert (t.seconds, t.penalty_seconds) == (2 * H - 1080, 1080)
+
+
+def test_points_never_go_below_zero(store):
+    add(store, 0, 100, camera=True)
+    fine(store, 360)
+    assert totals_for(store)[1].seconds == 0
+    assert store.balance(GUILD, 1, END) == 0
+
+
+def test_balance_is_one_persons_all_time_points(store):
+    add(store, 0, H, camera=True, user=1)
+    add(store, 0, 2 * H, camera=True, user=2)
+    fine(store, 360, user=1)
+    assert [store.balance(GUILD, user, END) for user in (1, 2, 3)] == [H - 360, 2 * H, 0]
+
+
+def test_penalty_counts_only_in_its_period(store):
+    add(store, 0, H, camera=True)
+    fine(store, 360, at=5 * H)
+    assert totals_for(store, 0, 2 * H)[1].seconds == H
+    assert totals_for(store)[1].seconds == H - 360
+
+
+def test_someone_penalised_without_earning_in_the_period_is_listed_at_zero(store):
+    add(store, 0, H, camera=True)
+    fine(store, 360, at=5 * H)
+    t = totals_for(store, 4 * H, END)[1]
+    assert (t.name, t.seconds, t.penalty_seconds) == ("user1", 0, 360)
+
+
+def test_a_warning_alone_does_not_list_anyone(store):
+    fine(store, 0, warning=True)
+    assert totals_for(store) == {}
+
+
+def test_penalties_change_the_ranking(store):
+    add(store, 0, H + 100, camera=True, user=1)
+    add(store, 0, H, camera=True, user=2)
+    fine(store, 360, user=1)
+    assert [t.user_id for t in store.totals(GUILD, 0, END)] == [2, 1]
+
+
+def test_excluding_a_room_hides_its_penalties_until_counted_again(store):
+    add(store, 0, H, camera=True, channel=10)
+    fine(store, 360, channel=99)
+    store.exclude(GUILD, 99)
+    assert totals_for(store)[1].penalty_seconds == 0
+    store.include(GUILD, 99)
+    assert totals_for(store)[1].penalty_seconds == 360
+
+
+def test_a_message_is_recorded_once(store):
+    assert fine(store, 360) is True
+    assert fine(store, 360) is False
+
+
+def test_warned_looks_at_one_room_and_day(store):
+    fine(store, 0, at=100, warning=True)
+    assert store.warned(10, 1, 100, 200)
+    assert not store.warned(10, 1, 101, 200)
+    assert not store.warned(10, 1, 0, 100)
+    assert not store.warned(11, 1, 0, 200)
+    assert not store.warned(10, 2, 0, 200)
+
+
+def test_a_penalty_is_not_a_warning(store):
+    fine(store, 360, at=100)
+    assert not store.warned(10, 1, 0, 200)
