@@ -71,10 +71,11 @@ def test_wide_characters_take_two_columns():
 
 
 def test_urdu_names_do_not_flip_the_numbers():
-    # A left-to-right mark after the name keeps the rest of the row in order.
+    # Left-to-right marks around the name keep the row in order, even if the
+    # app picks a line's direction from its first letter.
     text = leaderboard_text([Total(1, "عائشہ", H, H, 0)], 1, "عائشہ")
-    assert rows_of(text)[0].startswith("1. عائشہ\u200e ")
-    assert "عائشہ\u200e: #1, 1.0 pts" in text
+    assert rows_of(text)[0].startswith("1. \u200eعائشہ\u200e ")
+    assert "\n\u200eعائشہ\u200e: #1, 1.0 pts" in text
 
 
 def test_member_text_lists_all_four_periods():

@@ -2,6 +2,7 @@ import asyncio
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, PropertyMock
 
+import aiohttp
 import discord
 import pytest
 
@@ -100,9 +101,32 @@ def test_not_in_a_channel():
 def test_already_on_camera_at_startup_earns_from_then(bot, store, clock, monkeypatch):
     guild = server({1: voice(video=True)}, [person()])
     monkeypatch.setattr(GujjarBot, "guilds", PropertyMock(return_value=[guild]))
-    asyncio.run(bot.on_ready())
+
+    async def session():
+        await bot.on_connect()
+        await bot.on_ready()
+
+    asyncio.run(session())
     clock.now += 100
     bot.tracker.save(clock.now)
+    assert seconds(store) == 100
+
+
+def test_ready_arriving_after_another_drop_does_not_count_offline_time(bot, store, clock, monkeypatch):
+    guild = server({1: voice(video=True)}, [person()])
+    monkeypatch.setattr(GujjarBot, "guilds", PropertyMock(return_value=[guild]))
+
+    async def session():
+        await bot.on_connect()
+        await bot.on_disconnect()
+        await bot.on_ready()  # discord.py sends this late, from a timer
+        clock.now += 2 * H
+        bot.tracker.save(clock.now)
+        await bot.on_resumed()
+        clock.now += 100
+        bot.tracker.save(clock.now)
+
+    asyncio.run(session())
     assert seconds(store) == 100
 
 
@@ -114,8 +138,16 @@ def test_member_missing_from_the_cache_is_fetched(bot, store, clock):
     assert store.totals(G, 0, END)[0].name == "Fetched"
 
 
-def test_one_failed_fetch_does_not_stop_the_others(bot, store, clock):
-    error = discord.HTTPException(NS(status=500, reason="broken"), "broken")
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.HTTPException(NS(status=500, reason="broken"), "broken"),
+        aiohttp.ClientError("no route"),
+        OSError("reset"),
+        asyncio.TimeoutError(),
+    ],
+)
+def test_one_failed_fetch_does_not_stop_the_others(bot, store, clock, error):
     guild = server({1: voice(video=True), 2: voice(video=True)}, [person()], fetch_member=AsyncMock(side_effect=error))
     asyncio.run(bot.on_guild_available(guild))
     clock.now += 100
@@ -176,6 +208,28 @@ def test_closing_saves_the_last_seconds(bot, store, clock):
     assert seconds(store) == 42
 
 
+def test_a_failed_last_save_still_disconnects(bot, monkeypatch, caplog):
+    monkeypatch.setattr(bot.tracker, "save", lambda now: 1 / 0)
+    asyncio.run(bot.close())
+    assert bot.is_closed()
+    assert "Could not save" in caplog.text
+
+
+def test_making_a_busy_channel_the_afk_channel_stops_its_points(bot, store, clock):
+    voices = {1: voice(video=True)}
+    before, after = server(voices, [person()]), server(voices, [person()], afk=10)
+
+    async def session():
+        await bot.on_guild_available(before)
+        clock.now += 100
+        await bot.on_guild_update(before, after)
+        clock.now += 100
+
+    asyncio.run(session())
+    bot.tracker.save(clock.now)
+    assert seconds(store) == 100
+
+
 def test_saving_carries_on_after_an_error(bot, monkeypatch, caplog):
     def broken(now):
         raise OSError("disk full")
@@ -199,6 +253,12 @@ def test_commands_are_registered(bot):
     assert commands["credibility-channels"].default_permissions == discord.Permissions(manage_guild=True)
     for command in commands.values():
         command.to_dict(bot.tree)  # what Discord is sent
+
+
+def test_points_can_be_looked_up_for_people_who_left(bot):
+    # A Member option fails for them. A User option still gives members in the server.
+    option = bot.tree.get_command("credibility-points")._params["member"]
+    assert option._annotation.__class__.__name__ != "MemberTransformer"
 
 
 def test_embed_uses_brand_colour_and_footer():

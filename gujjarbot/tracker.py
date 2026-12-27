@@ -32,13 +32,13 @@ class Tracker:
     def save(self, now: int) -> None:
         """Move every open stretch's end to `now`, unless the connection is lost."""
         if self._paused_at is None:
-            self._store.set_end([row_id for row_id, _ in self._open.values()], now)
+            self._store.set_end(self._row_ids(), now)
 
     def pause(self, now: int) -> None:
         """The connection was lost, so nothing after `now` has been seen."""
         if self._paused_at is None:
-            self.save(now)
-            self._paused_at = now
+            self._paused_at = now  # first, so a failed write can't leave the clock running
+            self._store.set_end(self._row_ids(), now)
 
     def resume(self, now: int) -> None:
         if self._paused_at is None:
@@ -48,9 +48,12 @@ class Tracker:
         if long_gap:
             self._restart([state for _, state in self._open.values()], now)
 
-    def start_over(self, states: list[VoiceState], now: int) -> None:
-        """Begin again after startup or a full reconnect. Old stretches keep their saved ends."""
-        self._paused_at = None
+    def start_over(self, states: list[VoiceState], now: int, connected: bool = True) -> None:
+        """Begin again after startup or a full reconnect. Old stretches keep their saved ends.
+
+        If the connection has already dropped again, stay paused until `resume`.
+        """
+        self._paused_at = None if connected else now
         self._restart(states, now)
 
     def start_guild(self, guild_id: int, states: list[VoiceState], now: int) -> None:
@@ -60,6 +63,9 @@ class Tracker:
 
     def stop_guild(self, guild_id: int, now: int) -> None:
         self._end([key for key in self._open if key[0] == guild_id], now)
+
+    def _row_ids(self) -> list[int]:
+        return [row_id for row_id, _ in self._open.values()]
 
     def _restart(self, states: list[VoiceState], now: int) -> None:
         self._open.clear()

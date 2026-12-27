@@ -18,8 +18,9 @@ if [ "$source_dir" = "$app" ]; then
 fi
 
 echo "Installing system packages..."
-apt-get update -qq
-apt-get install -y -qq python3-venv sqlite3 cron >/dev/null
+# A new server may still be running its own updates, so wait for those.
+apt-get -o DPkg::Lock::Timeout=300 update -qq
+apt-get -o DPkg::Lock::Timeout=300 install -y -qq python3-venv sqlite3 cron >/dev/null
 
 id gujjarbot >/dev/null 2>&1 || useradd --system --home-dir "$data" --shell /usr/sbin/nologin gujjarbot
 install -d "$app"

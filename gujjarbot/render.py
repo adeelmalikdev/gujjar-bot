@@ -52,7 +52,7 @@ def _clean(name: str) -> str:
     name = "".join(c for c in name if c in JOINERS or not unicodedata.category(c).startswith("C"))
     name = name.strip()[:NAME_LENGTH].strip() or "Unknown"
     if any(unicodedata.bidirectional(c) in ("R", "AL") for c in name):
-        name += LEFT_TO_RIGHT
+        name = LEFT_TO_RIGHT + name + LEFT_TO_RIGHT
     return name
 
 

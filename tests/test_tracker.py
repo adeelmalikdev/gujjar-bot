@@ -38,6 +38,7 @@ def test_unchanged_update_keeps_the_same_stretch(store, tracker):
     tracker.update(G, 1, cam, 50)  # such as muting
     tracker.save(100)
     assert seconds(store) == 100
+    assert store._db.execute("SELECT COUNT(*) FROM stretches").fetchone() == (1,)
 
 
 def test_crash_keeps_time_up_to_last_save(store):
@@ -109,6 +110,27 @@ def test_reconnecting_without_resume_does_not_fill_the_gap(store, tracker):
     tracker.start_over([cam], 900)
     tracker.save(1000)
     assert seconds(store) == 200
+
+
+def test_starting_over_while_disconnected_waits_for_the_connection(store, tracker):
+    tracker.update(G, 1, cam, 0)
+    tracker.pause(100)
+    tracker.start_over([cam], 101, connected=False)
+    tracker.save(5000)
+    tracker.resume(9000)
+    tracker.save(9010)
+    assert seconds(store) == 110
+
+
+def test_failed_save_at_a_dropout_still_pauses(store, tracker, monkeypatch):
+    tracker.update(G, 1, cam, 0)
+    tracker.save(60)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "set_end", lambda *args: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            tracker.pause(100)
+    tracker.save(5000)
+    assert seconds(store) == 60
 
 
 def test_already_on_camera_at_startup(store, tracker):

@@ -2,6 +2,7 @@ import logging
 import time
 from typing import Literal, Optional, Union
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import tasks
@@ -18,6 +19,7 @@ FOOTER = "Cam on, parhai on."
 SOMETHING_WRONG = "Something went wrong. Please try again."
 BUTTON_SECONDS = 600
 LIST_LENGTH = 50
+LOOKUP_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError, TimeoutError)
 
 
 def unix_now() -> int:
@@ -63,6 +65,7 @@ class GujjarBot(discord.Client):
         self.store = store
         self.tracker = Tracker(store)
         self.tree = Tree(self)
+        self.connected = False
         add_commands(self)
 
     # Startup and shutdown
@@ -73,24 +76,30 @@ class GujjarBot(discord.Client):
 
     async def close(self) -> None:
         self.save_every_minute.cancel()
-        self.tracker.save(unix_now())
+        self._save()
         await super().close()
 
     @tasks.loop(seconds=60)
     async def save_every_minute(self) -> None:
+        self._save()
+
+    def _save(self) -> None:
         try:
             self.tracker.save(unix_now())
-        except Exception:  # an error here would stop the loop for good
-            log.exception("Could not save. Trying again in a minute.")
+        except Exception:  # an error here would stop the loop, or the shutdown, halfway
+            log.exception("Could not save")
 
     # Events
+
+    async def on_connect(self) -> None:
+        self.connected = True
 
     async def on_ready(self) -> None:
         guilds = list(self.guilds)
         fetched = {guild.id: await self._fetch_missing(guild) for guild in guilds}
         # No awaits from here on, so nobody can move while the states are read.
         states = [state for guild in guilds for state in self._read_voice(guild, fetched[guild.id])]
-        self.tracker.start_over(states, unix_now())
+        self.tracker.start_over(states, unix_now(), self.connected)
         log.info("Ready in %d servers, with %d members in voice", len(guilds), len(states))
 
     async def on_voice_state_update(
@@ -101,9 +110,11 @@ class GujjarBot(discord.Client):
         self.tracker.update(guild.id, member.id, state, unix_now())
 
     async def on_disconnect(self) -> None:
+        self.connected = False
         self.tracker.pause(unix_now())
 
     async def on_resumed(self) -> None:
+        self.connected = True
         self.tracker.resume(unix_now())
 
     async def on_guild_available(self, guild: discord.Guild) -> None:
@@ -112,6 +123,10 @@ class GujjarBot(discord.Client):
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         await self.on_guild_available(guild)
+
+    async def on_guild_update(self, before: discord.Guild, after: discord.Guild) -> None:
+        if _afk_id(before) != _afk_id(after):
+            await self.on_guild_available(after)
 
     async def on_guild_unavailable(self, guild: discord.Guild) -> None:
         self.tracker.stop_guild(guild.id, unix_now())
@@ -126,7 +141,7 @@ class GujjarBot(discord.Client):
         for user_id in missing:
             try:
                 fetched[user_id] = await guild.fetch_member(user_id)
-            except discord.HTTPException:
+            except LOOKUP_ERRORS:
                 log.warning("Could not look up member %d in server %d", user_id, guild.id, exc_info=True)
         return fetched
 
@@ -216,7 +231,7 @@ def add_commands(bot: GujjarBot) -> None:
     @app_commands.describe(member="Show one person's points instead of the leaderboard")
     @app_commands.guild_only()
     @app_commands.allowed_installs(guilds=True, users=False)
-    async def credibility_points(interaction: discord.Interaction, member: Optional[discord.Member] = None):
+    async def credibility_points(interaction: discord.Interaction, member: Optional[discord.User] = None):
         if member is None:
             embed = bot.leaderboard(interaction.guild_id, Period.WEEK, interaction.user)
             await interaction.response.send_message(embed=embed, view=LeaderboardView(bot, interaction))
