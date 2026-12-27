@@ -158,3 +158,13 @@ def test_stop_guild_only_stops_that_guild(store, tracker):
     tracker.stop_guild(1, 100)
     tracker.save(300)
     assert (seconds(store, 1), seconds(store, 2)) == (100, 300)
+
+
+def test_people_lists_who_is_in_each_channel(store, tracker):
+    tracker.update(G, 1, cam, 0)
+    tracker.update(G, 2, replace(cam, user_id=2, camera=False), 0)
+    tracker.update(G, 3, replace(cam, user_id=3, channel_id=11), 0)
+    tracker.update(G, 4, replace(cam, user_id=4), 0)
+    tracker.update(G, 4, None, 5)
+    tracker.update(2, 5, replace(cam, guild_id=2, user_id=5, channel_id=20), 0)
+    assert tracker.people(G) == {10: {1, 2}, 11: {3}}
