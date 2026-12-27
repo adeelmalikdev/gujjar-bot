@@ -34,6 +34,41 @@ CREATE TABLE IF NOT EXISTS texting (
     seconds INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS texting_by_time ON texting (guild_id, user_id, at);
+CREATE TABLE IF NOT EXISTS focus_rooms (
+    channel_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    focus_minutes INTEGER NOT NULL,
+    break_minutes INTEGER NOT NULL,
+    penalty_seconds INTEGER NOT NULL,
+    presence_limit INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS focus_rounds (
+    id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS focus_rounds_by_time ON focus_rounds (channel_id, end_at);
+CREATE TABLE IF NOT EXISTS timers (
+    channel_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    focus INTEGER NOT NULL,
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    round_id INTEGER,
+    seen_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS misses (
+    channel_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (channel_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS round_messages (
+    channel_id INTEGER PRIMARY KEY,
+    message_id INTEGER NOT NULL
+);
 """
 
 # Each stretch has one fixed camera/screen state, so a stretch with both on
@@ -72,6 +107,26 @@ LEFT JOIN (SELECT user_id, name FROM members WHERE guild_id = :guild) USING (use
 ORDER BY net DESC, name COLLATE NOCASE, user_id
 """
 
+# A round is stored with its planned end. Voice time never passes the present,
+# so the overlap can't count anything early.
+FOCUS_TOTALS = """
+SELECT user_id, name, SUM(length) AS seconds
+FROM (
+    SELECT s.guild_id, s.user_id,
+           MIN(s.end_at, r.end_at, :until) - MAX(s.start_at, r.start_at, :since) AS length
+    FROM focus_rounds r
+    JOIN stretches s ON s.guild_id = r.guild_id AND s.channel_id = r.channel_id
+                    AND s.end_at > r.start_at AND s.start_at < r.end_at
+    WHERE r.guild_id = :guild
+      AND r.end_at > :since AND r.start_at < :until
+      AND s.end_at > :since AND s.start_at < :until
+)
+JOIN members USING (guild_id, user_id)
+WHERE length > 0
+GROUP BY user_id
+ORDER BY seconds DESC, name COLLATE NOCASE, user_id
+"""
+
 
 @dataclass(frozen=True)
 class VoiceState:
@@ -91,6 +146,34 @@ class Total:
     camera_seconds: int
     screen_seconds: int
     penalty_seconds: int = 0
+
+
+@dataclass(frozen=True)
+class FocusTotal:
+    user_id: int
+    name: str
+    seconds: int
+
+
+@dataclass(frozen=True)
+class FocusRoom:
+    guild_id: int
+    channel_id: int
+    focus_minutes: int
+    break_minutes: int
+    penalty_seconds: int = 360  # per message, 3600 to a point
+    presence_limit: int = 3  # missed rounds in a row before removal, 0 for never
+
+
+@dataclass(frozen=True)
+class SavedTimer:
+    channel_id: int
+    guild_id: int
+    focus: bool
+    start: int
+    end: int
+    round_id: int | None  # None during a break
+    seen_at: int  # when the bot was last known to be running
 
 
 class Store:
@@ -167,3 +250,118 @@ class Store:
     def excluded(self, guild_id: int) -> set[int]:
         rows = self._db.execute("SELECT channel_id FROM excluded_channels WHERE guild_id = ?", (guild_id,))
         return {channel_id for (channel_id,) in rows}
+
+    # Focus rooms
+
+    def set_focus_room(self, room: FocusRoom) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO focus_rooms VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    room.channel_id,
+                    room.guild_id,
+                    room.focus_minutes,
+                    room.break_minutes,
+                    room.penalty_seconds,
+                    room.presence_limit,
+                ),
+            )
+
+    def remove_focus_room(self, channel_id: int) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM focus_rooms WHERE channel_id = ?", (channel_id,))
+
+    def focus_room(self, channel_id: int) -> FocusRoom | None:
+        return next((room for room in self.focus_rooms() if room.channel_id == channel_id), None)
+
+    def focus_rooms(self, guild_id: int | None = None) -> list[FocusRoom]:
+        """The focus rooms in one server, or in every server."""
+        rows = self._db.execute(
+            "SELECT guild_id, channel_id, focus_minutes, break_minutes, penalty_seconds, presence_limit "
+            "FROM focus_rooms WHERE ?1 IS NULL OR guild_id = ?1 ORDER BY channel_id",
+            (guild_id,),
+        )
+        return [FocusRoom(*row) for row in rows]
+
+    # Focus rounds
+
+    def add_round(self, guild_id: int, channel_id: int, start: int, end: int) -> int:
+        with self._db:
+            cursor = self._db.execute(
+                "INSERT INTO focus_rounds (guild_id, channel_id, start_at, end_at) VALUES (?, ?, ?, ?)",
+                (guild_id, channel_id, start, end),
+            )
+        return cursor.lastrowid
+
+    def cut_round(self, round_id: int, end: int) -> None:
+        """End a round early. Never makes it longer."""
+        with self._db:
+            self._db.execute("UPDATE focus_rounds SET end_at = MIN(end_at, ?) WHERE id = ?", (end, round_id))
+
+    def in_round(self, channel_id: int, at: int) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM focus_rounds WHERE channel_id = ? AND start_at <= ? AND end_at > ?", (channel_id, at, at)
+        ).fetchone()
+        return row is not None
+
+    def focus_totals(self, guild_id: int, since: int, until: int) -> list[FocusTotal]:
+        rows = self._db.execute(FOCUS_TOTALS, {"guild": guild_id, "since": since, "until": until})
+        return [FocusTotal(*row) for row in rows]
+
+    # Running timers, kept so a restart can carry on
+
+    def save_timer(self, timer: SavedTimer) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO timers VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    timer.channel_id,
+                    timer.guild_id,
+                    timer.focus,
+                    timer.start,
+                    timer.end,
+                    timer.round_id,
+                    timer.seen_at,
+                ),
+            )
+
+    def delete_timer(self, channel_id: int) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM timers WHERE channel_id = ?", (channel_id,))
+
+    def timers(self) -> list[SavedTimer]:
+        rows = self._db.execute("SELECT * FROM timers ORDER BY channel_id")
+        return [SavedTimer(row[0], row[1], bool(row[2]), *row[3:]) for row in rows]
+
+    def timers_seen(self, now: int) -> None:
+        with self._db:
+            self._db.execute("UPDATE timers SET seen_at = ?", (now,))
+
+    # Focus rounds missed in a row
+
+    def misses(self, channel_id: int) -> dict[int, int]:
+        return dict(self._db.execute("SELECT user_id, count FROM misses WHERE channel_id = ?", (channel_id,)))
+
+    def set_misses(self, channel_id: int, user_id: int, count: int) -> None:
+        with self._db:
+            if count:
+                self._db.execute("INSERT OR REPLACE INTO misses VALUES (?, ?, ?)", (channel_id, user_id, count))
+            else:
+                self._db.execute("DELETE FROM misses WHERE channel_id = ? AND user_id = ?", (channel_id, user_id))
+
+    def clear_misses(self, channel_id: int) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM misses WHERE channel_id = ?", (channel_id,))
+
+    # The round message now showing in each room
+
+    def round_message(self, channel_id: int) -> int | None:
+        row = self._db.execute("SELECT message_id FROM round_messages WHERE channel_id = ?", (channel_id,)).fetchone()
+        return row[0] if row else None
+
+    def set_round_message(self, channel_id: int, message_id: int | None) -> None:
+        with self._db:
+            if message_id is None:
+                self._db.execute("DELETE FROM round_messages WHERE channel_id = ?", (channel_id,))
+            else:
+                self._db.execute("INSERT OR REPLACE INTO round_messages VALUES (?, ?)", (channel_id, message_id))
