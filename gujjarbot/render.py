@@ -13,9 +13,11 @@ JOINERS = "\u200c\u200d"  # used inside Urdu words and emoji
 def leaderboard_text(totals: list[Total], viewer_id: int, viewer_name: str) -> str:
     if not totals:
         return EMPTY
+    shown = totals[:TOP]
+    penalties = any(total.penalty_seconds for total in shown)
     rows = [
-        [f"{rank}. {_clean(total.name)}", _points(total.seconds), *_hours(total)]
-        for rank, total in enumerate(totals[:TOP], 1)
+        [f"{rank}. {_clean(total.name)}", _points(total.seconds), *_hours(total), *([_texting(total)] if penalties else [])]
+        for rank, total in enumerate(shown, 1)
     ]
     rank, total = _find(totals, viewer_id)
     standing = f"#{rank}, {_points(total.seconds)}" if total else "no points yet"
@@ -27,7 +29,8 @@ def member_text(user_id: int, by_period: dict[Period, list[Total]]) -> str:
     for period, totals in by_period.items():
         rank, total = _find(totals, user_id)
         total = total or Total(user_id, "", 0, 0, 0)
-        rows.append([period.value, _points(total.seconds), *_hours(total), f"#{rank}" if rank else "no rank"])
+        standing = f"#{rank}" if rank else "no rank"
+        rows.append([period.value, _points(total.seconds), *_hours(total), standing, _texting(total)])
     return _block(_table(rows))
 
 
@@ -44,6 +47,10 @@ def _hours(total: Total) -> list[str]:
         return f"{seconds / 3600:.1f}".removesuffix(".0") + "h"
 
     return [f"camera {short(total.camera_seconds)}", f"screen {short(total.screen_seconds)}"]
+
+
+def _texting(total: Total) -> str:
+    return f"texting -{total.penalty_seconds / 3600:.1f}" if total.penalty_seconds else "texting 0"
 
 
 def _clean(name: str) -> str:

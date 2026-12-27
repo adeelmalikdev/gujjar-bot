@@ -24,28 +24,52 @@ CREATE TABLE IF NOT EXISTS excluded_channels (
     channel_id INTEGER NOT NULL,
     PRIMARY KEY (guild_id, channel_id)
 );
+CREATE TABLE IF NOT EXISTS texting (
+    message_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    warning INTEGER NOT NULL,
+    seconds INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS texting_by_time ON texting (guild_id, user_id, at);
 """
 
 # Each stretch has one fixed camera/screen state, so a stretch with both on
-# adds its length to `seconds` once.
+# adds its length to `seconds` once. Hours and penalties are added up apart, so
+# several of one can't multiply the other.
 TOTALS = """
-SELECT user_id, name,
-       SUM(length) AS seconds,
-       SUM(length * camera) AS camera_seconds,
-       SUM(length * screen) AS screen_seconds
-FROM (
-    SELECT guild_id, user_id, camera, screen,
-           MIN(end_at, :until) - MAX(start_at, :since) AS length
-    FROM stretches
-    WHERE guild_id = :guild
-      AND end_at > :since AND start_at < :until
-      AND (camera OR screen)
-      AND channel_id NOT IN (SELECT channel_id FROM excluded_channels WHERE guild_id = :guild)
+WITH excluded AS (SELECT channel_id FROM excluded_channels WHERE guild_id = :guild),
+earned AS (
+    SELECT user_id, SUM(length) AS seconds,
+           SUM(length * camera) AS camera_seconds, SUM(length * screen) AS screen_seconds
+    FROM (
+        SELECT user_id, camera, screen, MIN(end_at, :until) - MAX(start_at, :since) AS length
+        FROM stretches
+        WHERE guild_id = :guild
+          AND end_at > :since AND start_at < :until
+          AND (camera OR screen)
+          AND channel_id NOT IN excluded
+    )
+    WHERE length > 0
+    GROUP BY user_id
+),
+lost AS (
+    SELECT user_id, SUM(seconds) AS seconds
+    FROM texting
+    WHERE guild_id = :guild AND at >= :since AND at < :until AND seconds > 0
+      AND channel_id NOT IN excluded
+    GROUP BY user_id
 )
-JOIN members USING (guild_id, user_id)
-WHERE length > 0
-GROUP BY user_id
-ORDER BY seconds DESC, name COLLATE NOCASE, user_id
+SELECT user_id, COALESCE(name, 'Unknown') AS name,
+       MAX(COALESCE(earned.seconds, 0) - COALESCE(lost.seconds, 0), 0) AS net,
+       COALESCE(camera_seconds, 0), COALESCE(screen_seconds, 0), COALESCE(lost.seconds, 0)
+FROM (SELECT user_id FROM earned UNION SELECT user_id FROM lost)
+LEFT JOIN earned USING (user_id)
+LEFT JOIN lost USING (user_id)
+LEFT JOIN (SELECT user_id, name FROM members WHERE guild_id = :guild) USING (user_id)
+ORDER BY net DESC, name COLLATE NOCASE, user_id
 """
 
 
@@ -63,9 +87,10 @@ class VoiceState:
 class Total:
     user_id: int
     name: str
-    seconds: int  # camera or screen on, overlap counted once
+    seconds: int  # camera or screen on, overlap counted once, minus penalties, never below 0
     camera_seconds: int
     screen_seconds: int
+    penalty_seconds: int = 0
 
 
 class Store:
@@ -102,6 +127,32 @@ class Store:
     def totals(self, guild_id: int, since: int, until: int) -> list[Total]:
         rows = self._db.execute(TOTALS, {"guild": guild_id, "since": since, "until": until})
         return [Total(*row) for row in rows]
+
+    def balance(self, guild_id: int, user_id: int, until: int) -> int:
+        """One person's all-time points, in seconds."""
+        return next((t.seconds for t in self.totals(guild_id, 0, until) if t.user_id == user_id), 0)
+
+    # Texting during focus
+
+    def add_texting(
+        self, message_id: int, guild_id: int, channel_id: int, user_id: int, at: int, warning: bool, seconds: int
+    ) -> bool:
+        """Record a warning or penalty. False if this message already has one."""
+        with self._db:
+            cursor = self._db.execute(
+                "INSERT OR IGNORE INTO texting VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (message_id, guild_id, channel_id, user_id, at, warning, seconds),
+            )
+        return cursor.rowcount == 1
+
+    def warned(self, channel_id: int, user_id: int, since: int, until: int) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM texting WHERE channel_id = ? AND user_id = ? AND warning AND at >= ? AND at < ?",
+            (channel_id, user_id, since, until),
+        ).fetchone()
+        return row is not None
+
+    # Excluded channels
 
     def exclude(self, guild_id: int, channel_id: int) -> None:
         with self._db:
