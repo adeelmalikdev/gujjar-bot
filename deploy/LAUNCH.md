@@ -60,7 +60,9 @@ Version 2 adds focus rooms, texting penalties, the Present button and image lead
 | To | Run on the server |
 |---|---|
 | See the log | `sudo journalctl -u gujjarbot -f` |
-| Update the bot | `cd ~/gujjar-bot && git pull && sudo bash deploy/install.sh` |
+| Update the bot by hand | `cd ~/gujjar-bot && git pull && sudo bash deploy/install.sh` |
+| See the automatic updates | `sudo journalctl -u gujjarbot-update` |
+| Turn automatic updates off | `sudo systemctl disable --now gujjarbot-update.timer` |
 | Change the token | `sudo rm /opt/gujjarbot/.env`, then run `install.sh` again |
 | See the backups | `sudo ls /var/lib/gujjarbot/backups` |
 
@@ -73,3 +75,14 @@ sudo systemctl stop gujjarbot
 sudo -u gujjarbot cp /var/lib/gujjarbot/backups/credibility-YYYY-MM-DD.db /var/lib/gujjarbot/credibility.db
 sudo systemctl start gujjarbot
 ```
+
+## Automatic updates
+
+After `install.sh` has run once with this feature in it, the server checks the `main` branch on GitHub every minute and installs anything new. **Merging to `main` changes the running bot, in every Discord server it's in.** Try risky changes with a separate test bot first.
+
+- The bot is offline for a few seconds during an update. Changes to documents or tests alone don't restart it.
+- If the new version crashes in its first half minute, the server goes back to the version before it and waits for the next merge. It can't notice a bug that doesn't crash the bot.
+- If the install fails before the bot is touched, such as when a download fails, it tries again after an hour.
+- Running `install.sh` by hand turns automatic updates back on.
+
+The server fetches the public code itself, so GitHub holds no key to it and no port is opened. But code on `main` runs on the server with full rights, so protect the GitHub account with two-factor login and be careful who can push to `main`.

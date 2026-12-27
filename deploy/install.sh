@@ -2,10 +2,12 @@
 # Installs or updates Gujjar Bot on Ubuntu 24.04. Run it from the code folder:
 #   sudo bash deploy/install.sh
 # Running it again updates the code and keeps the token and all points.
+# It also turns on automatic updates, which run this script for every new version on main.
 set -euo pipefail
 
 app=/opt/gujjarbot
 data=/var/lib/gujjarbot
+updates=/var/lib/gujjarbot-updates
 source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -16,6 +18,10 @@ if [ "$source_dir" = "$app" ]; then
     echo "Keep the downloaded code somewhere other than $app, then run this again." >&2
     exit 1
 fi
+
+# Wait if an automatic update is installing right now.
+exec 9>/run/gujjarbot-install.lock
+flock 9
 
 echo "Installing system packages..."
 # Pillow uses libfribidi0 to join Urdu letters. A new server may still be running its own updates, so wait for those.
@@ -52,12 +58,17 @@ chmod -R u=rwX,go=rX "$app/gujjarbot"
 
 install -m 755 "$source_dir/deploy/backup.sh" /etc/cron.daily/gujjarbot-backup
 install -m 644 "$source_dir/deploy/gujjarbot.service" /etc/systemd/system/gujjarbot.service
+install -m 755 "$source_dir/deploy/auto-update.sh" /usr/local/sbin/gujjarbot-update
+install -m 644 "$source_dir"/deploy/gujjarbot-update.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --quiet gujjarbot
 systemctl restart gujjarbot
 
 sleep 5
 if systemctl is-active --quiet gujjarbot; then
+    install -d "$updates"
+    git -C "$source_dir" rev-parse HEAD >"$updates/installed" || rm -f "$updates/installed"
+    systemctl enable --quiet --now gujjarbot-update.timer
     echo "Gujjar Bot is running. See its log with: sudo journalctl -u gujjarbot -f"
 else
     echo "Gujjar Bot did not start. See why with: sudo journalctl -u gujjarbot -n 50" >&2
