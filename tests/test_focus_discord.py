@@ -32,6 +32,7 @@ def bot(store, clock, channel, monkeypatch):
     bot = GujjarBot(store)
     monkeypatch.setattr(bot, "get_channel", {10: channel}.get)
     store.set_focus_room(FocusRoom(G, 10, 25, 5))
+    bot.timers.start_over({}, T)
     return bot
 
 
@@ -283,3 +284,102 @@ def test_the_button_keeps_working_after_a_restart():
 def test_stopping_sends_nothing(bot, channel):
     asyncio.run(bot.rooms.handle([TimerStopped(G, 10)]))
     assert channel.sent == []
+
+
+# Only rounds with a button count
+
+
+def play(bot, clock, channel, rounds):
+    async def session():
+        await join(bot, channel)
+        for number in range(rounds):
+            await tick(bot, clock, T + 1800 * number + 1500)
+            await tick(bot, clock, T + 1800 * (number + 1))
+
+    asyncio.run(session())
+
+
+def test_ignoring_the_button_three_times_gets_you_removed(bot, clock, channel):
+    person = channel.add_member(1)
+    play(bot, clock, channel, 3)
+    person.move_to.assert_awaited_once()
+
+
+def test_nobody_is_removed_if_the_button_could_not_be_posted(bot, clock, channel, store):
+    person = channel.add_member(1)
+    channel.fail_sends = 99
+    play(bot, clock, channel, 4)
+    person.move_to.assert_not_awaited()
+    assert store.misses(10) == {}
+
+
+def test_turning_the_check_on_mid_round_does_not_count_that_round(bot, clock, channel, store):
+    store.set_focus_room(FocusRoom(G, 10, 25, 5, presence_limit=0))
+
+    async def session():
+        await join(bot, channel)
+        store.set_focus_room(FocusRoom(G, 10, 25, 5, presence_limit=2))
+        await tick(bot, clock, T + 1500)
+
+    asyncio.run(session())
+    assert store.misses(10) == {}
+    assert "Present" not in channel.sent[-1].content
+
+
+# Starting up, in the order discord.py reports it
+
+
+def restart(store, clock, channel, monkeypatch, away):
+    """Stop the bot 10 minutes into a round, and start it again."""
+    store.set_focus_room(FocusRoom(G, 10, 25, 5))
+    voices = {1: voice()}
+    guild = channel.guild
+    guild.voice_channels, guild.stage_channels = [NS(id=10, voice_states=voices)], []
+    guild.get_member = lambda user_id: member(channel, user_id)
+    monkeypatch.setattr(GujjarBot, "guilds", property(lambda self: [guild]))
+
+    async def start():
+        bot = GujjarBot(store)
+        monkeypatch.setattr(bot, "get_channel", {10: channel}.get)
+        await bot.tick_timers.coro(bot)  # the loop starts before the connection
+        await bot.on_connect()
+        await bot.on_guild_available(guild)
+        await bot.on_voice_state_update(member(channel), voice(), voice())
+        await bot.on_ready()
+        await bot.rooms.settle()
+        return bot
+
+    async def session():
+        bot = await start()
+        for _ in range(10):
+            await tick(bot, clock, clock.now + 60)
+        await bot.close()
+        clock.now += away
+        return await start()
+
+    return asyncio.run(session())
+
+
+def test_a_quick_restart_keeps_the_round(store, clock, channel, monkeypatch):
+    bot = restart(store, clock, channel, monkeypatch, away=20)
+    assert len(channel.sent) == 1
+    [timer] = store.timers()
+    assert timer.end == T + 1500
+    asyncio.run(tick(bot, clock, T + 1500))
+    assert channel.sent[-1].content.startswith("**Break**")
+    bot.tracker.save(clock.now)
+    [total] = store.focus_totals(G, 0, 10**10)
+    assert total.seconds == 1480
+
+
+def test_a_long_stop_starts_a_new_round_and_forgets_misses(store, clock, channel, monkeypatch):
+    store.set_misses(10, 1, 2)
+    bot = restart(store, clock, channel, monkeypatch, away=3 * 3600)
+    [timer] = store.timers()
+    assert (timer.start, timer.focus) == (clock.now, True)
+    assert store.misses(10) == {}
+    assert len(channel.sent) == 2
+    clock.now += 1500
+    bot.tracker.save(clock.now)
+    [total] = store.focus_totals(G, 0, 10**10)
+    assert total.seconds == 600 + 1500

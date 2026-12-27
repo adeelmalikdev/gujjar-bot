@@ -1,4 +1,5 @@
 import sqlite3
+from bisect import bisect_right
 from dataclasses import dataclass
 
 SCHEMA = """
@@ -107,26 +108,6 @@ LEFT JOIN (SELECT user_id, name FROM members WHERE guild_id = :guild) USING (use
 ORDER BY net DESC, name COLLATE NOCASE, user_id
 """
 
-# A round is stored with its planned end. Voice time never passes the present,
-# so the overlap can't count anything early.
-FOCUS_TOTALS = """
-SELECT user_id, name, SUM(length) AS seconds
-FROM (
-    SELECT s.guild_id, s.user_id,
-           MIN(s.end_at, r.end_at, :until) - MAX(s.start_at, r.start_at, :since) AS length
-    FROM focus_rounds r
-    JOIN stretches s ON s.guild_id = r.guild_id AND s.channel_id = r.channel_id
-                    AND s.end_at > r.start_at AND s.start_at < r.end_at
-    WHERE r.guild_id = :guild
-      AND r.end_at > :since AND r.start_at < :until
-      AND s.end_at > :since AND s.start_at < :until
-)
-JOIN members USING (guild_id, user_id)
-WHERE length > 0
-GROUP BY user_id
-ORDER BY seconds DESC, name COLLATE NOCASE, user_id
-"""
-
 
 @dataclass(frozen=True)
 class VoiceState:
@@ -174,6 +155,28 @@ class SavedTimer:
     end: int
     round_id: int | None  # None during a break
     seen_at: int  # when the bot was last known to be running
+
+
+class _Rounds:
+    """One channel's focus rounds, added in order of start time."""
+
+    def __init__(self):
+        self._starts: list[int] = []
+        self._ends: list[int] = []
+        self._before: list[int] = []  # focus seconds before each round
+
+    def add(self, start: int, end: int) -> None:
+        if self._ends:
+            start = max(start, self._ends[-1])  # never count a moment twice
+        if start < end:
+            self._before.append(self._before[-1] + self._ends[-1] - self._starts[-1] if self._ends else 0)
+            self._starts.append(start)
+            self._ends.append(end)
+
+    def until(self, at: int) -> int:
+        """Focus seconds up to a moment."""
+        i = bisect_right(self._starts, at) - 1
+        return self._before[i] + min(at, self._ends[i]) - self._starts[i] if i >= 0 else 0
 
 
 class Store:
@@ -305,8 +308,31 @@ class Store:
         return row is not None
 
     def focus_totals(self, guild_id: int, since: int, until: int) -> list[FocusTotal]:
-        rows = self._db.execute(FOCUS_TOTALS, {"guild": guild_id, "since": since, "until": until})
-        return [FocusTotal(*row) for row in rows]
+        """Time in voice while a focus round ran in the same channel.
+
+        A round is stored with its planned end. Voice time never passes the
+        present, so the overlap can't count anything early.
+        """
+        window = {"guild": guild_id, "since": since, "until": until}
+        rounds: dict[int, _Rounds] = {}
+        for channel_id, start, end in self._db.execute(
+            "SELECT channel_id, start_at, end_at FROM focus_rounds "
+            "WHERE guild_id = :guild AND end_at > :since AND start_at < :until ORDER BY start_at",
+            window,
+        ):
+            rounds.setdefault(channel_id, _Rounds()).add(start, end)
+        seconds: dict[int, int] = {}
+        for user_id, channel_id, start, end in self._db.execute(
+            "SELECT user_id, channel_id, MAX(start_at, :since), MIN(end_at, :until) FROM stretches "
+            "WHERE guild_id = :guild AND end_at > :since AND start_at < :until",
+            window,
+        ):
+            if channel_id in rounds:
+                ran = rounds[channel_id]
+                seconds[user_id] = seconds.get(user_id, 0) + ran.until(end) - ran.until(start)
+        names = dict(self._db.execute("SELECT user_id, name FROM members WHERE guild_id = ?", (guild_id,)))
+        totals = [FocusTotal(user_id, names[user_id], total) for user_id, total in seconds.items() if total]
+        return sorted(totals, key=lambda t: (-t.seconds, t.name.casefold(), t.user_id))
 
     # Running timers, kept so a restart can carry on
 

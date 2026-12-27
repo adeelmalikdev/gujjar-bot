@@ -42,6 +42,7 @@ class _Timer:
     stayed: set[int]  # in the room since the phase started
     pressed: set[int] = field(default_factory=set)
     whole: bool = True  # the bot has seen all of this phase
+    asked: bool = False  # the Present button was posted for it
     empty_since: int | None = None
 
 
@@ -54,7 +55,8 @@ class FocusTimers:
     def __init__(self, store: Store):
         self._store = store
         self._timers: dict[int, _Timer] = {}  # by channel
-        self._paused = False
+        # Until start_over() has read the saved timers, nothing may touch them.
+        self._paused = True
         self._saved_at = 0
 
     def set_people(self, guild_id: int, people: dict[int, set[int]], now: int) -> list[Event]:
@@ -83,6 +85,12 @@ class FocusTimers:
         if now - self._saved_at >= SAVE_EVERY:
             self._seen(now)
         return events
+
+    def asked(self, channel_id: int, end: int) -> None:
+        """The Present button is up for the focus round ending at `end`, so missing it counts."""
+        timer = self._timers.get(channel_id)
+        if timer is not None and timer.focus and timer.end == end:
+            timer.asked = True
 
     def present(self, channel_id: int, user_id: int) -> bool:
         """Mark someone present. False if no focus round is running or they aren't in the room."""
@@ -122,9 +130,10 @@ class FocusTimers:
                 saved.round_id,
                 people=here,
                 stayed=set(here),
+                empty_since=None if here else now,
                 whole=False,
             )
-            if here and now - saved.seen_at <= COMES_BACK_WITHIN and self._store.focus_room(saved.channel_id):
+            if now - saved.seen_at <= COMES_BACK_WITHIN and self._store.focus_room(saved.channel_id):
                 self._timers[saved.channel_id] = timer
             else:
                 stopped = self._stop(timer, now)
@@ -178,7 +187,7 @@ class FocusTimers:
 
     def _mark_missed(self, timer: _Timer) -> set[int]:
         """Add a missed round for everyone who stayed for all of it without pressing Present."""
-        if not timer.whole or not self._store.focus_room(timer.channel_id).presence_limit:
+        if not timer.whole or not timer.asked or not self._store.focus_room(timer.channel_id).presence_limit:
             return set()
         misses = self._store.misses(timer.channel_id)
         missed = timer.stayed - timer.pressed

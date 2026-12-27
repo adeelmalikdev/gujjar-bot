@@ -23,6 +23,7 @@ def bot(store, channel, monkeypatch):
     monkeypatch.setattr(bot_module, "unix_now", lambda: T)
     bot = GujjarBot(store)
     monkeypatch.setattr(bot, "get_channel", {10: channel}.get)
+    bot.timers.start_over({}, T)
     return bot
 
 

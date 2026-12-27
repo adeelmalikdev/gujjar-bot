@@ -3,7 +3,7 @@ import io
 import pytest
 from PIL import Image, ImageChops, features
 
-from gujjarbot.images import Board, Row, draw, shown_name
+from gujjarbot.images import Board, Row, draw, first_letter, shown_name
 
 VIEWER = Row(12, "Adeel", "3.5")
 
@@ -55,6 +55,11 @@ def test_a_broken_photo_is_like_no_photo():
         ("Ali علی", "Ali علی"),
         ("Zoë", "Zoë"),
         ("\u202eAli", "Ali"),
+        ("𝓐𝔂𝓮𝓼𝓱𝓪", "Ayesha"),
+        ("Ａｌｉ", "Ali"),
+        ("👨‍👩‍👧 Ali", "Ali"),
+        ("محمد\u200cعلی", "محمد\u200cعلی"),
+        ("\u200dعلی", "علی"),
     ],
 )
 def test_names_keep_only_what_can_be_drawn(name, shown):
@@ -83,6 +88,11 @@ def test_long_podium_names_stay_on_their_own_step():
 
 def test_urdu_letters_can_join():
     assert features.check("raqm") and features.check("fribidi")
+
+
+def test_the_circle_shows_a_letter_even_if_the_name_starts_with_a_symbol():
+    assert draw(board(Row(1, "_Ali", "1.0"))) != draw(board(Row(1, "_", "1.0")))
+    assert first_letter("_.ali") == "A" and first_letter("...") == "."
 
 
 def test_someone_without_a_rank_or_with_a_huge_one():

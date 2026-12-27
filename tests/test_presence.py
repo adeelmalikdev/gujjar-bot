@@ -1,11 +1,27 @@
 import pytest
 
-from gujjarbot.focus import FocusTimers
+from gujjarbot.focus import FocusTimers, PhaseStarted
 from gujjarbot.store import FocusRoom
 
 G = 1
 T = 1_000_000
 CYCLE = 1800
+
+
+class Asking(FocusTimers):
+    """Timers whose Present button always gets posted."""
+
+    def _posted(self, events):
+        for event in events:
+            if isinstance(event, PhaseStarted) and event.focus:
+                self.asked(event.channel_id, event.end)
+        return events
+
+    def set_people(self, *args):
+        return self._posted(super().set_people(*args))
+
+    def tick(self, now):
+        return self._posted(super().tick(now))
 
 
 def room(store, limit=3):
@@ -15,7 +31,9 @@ def room(store, limit=3):
 @pytest.fixture
 def timers(store):
     room(store)
-    return FocusTimers(store)
+    timers = Asking(store)
+    timers.start_over({}, T)
+    return timers
 
 
 def play(timers, rounds, press=()):
@@ -114,7 +132,7 @@ def test_a_round_with_a_disconnect_marks_nobody(store, timers):
 
 def test_misses_survive_a_restart(store, timers):
     play(timers, 2)
-    again = FocusTimers(store)
+    again = Asking(store)
     again.start_over({G: {10: {1}}}, T + CYCLE + 1550)
     again.tick(T + 2 * CYCLE)
     assert again.tick(T + 2 * CYCLE + 1500)[0].removed == {1}
@@ -140,3 +158,17 @@ def test_lowering_the_limit_removes_only_people_who_just_missed_a_round(store, t
     room(store, limit=2)
     first, second = play(timers, 2)
     assert (first.removed, second.removed) == (set(), {1})
+
+
+def test_a_round_without_a_button_marks_nobody(store):
+    room(store)
+    timers = FocusTimers(store)
+    timers.start_over({}, T)
+    [event] = timers.set_people(G, {10: {1}}, T)
+    timers.tick(T + 1500)
+    assert store.misses(10) == {}
+    timers.asked(10, event.end)  # an answer that arrives after the round is over
+    [event] = timers.tick(T + CYCLE)
+    timers.tick(T + CYCLE + 1500)
+    assert store.misses(10) == {}
+

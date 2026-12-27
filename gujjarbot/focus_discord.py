@@ -180,6 +180,7 @@ class Rooms:
         self._bot.store.set_round_message(channel.id, message.id)
         if view is not None:
             self._views[channel.id] = view
+            self._bot.timers.asked(channel.id, event.end)
 
     async def _remove(self, channel: discord.VoiceChannel, user_id: int) -> None:
         try:

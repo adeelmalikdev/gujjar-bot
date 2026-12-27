@@ -89,12 +89,19 @@ def _has(font: ImageFont.FreeTypeFont, character: str) -> bool:
 
 
 def _shown_name(name: str) -> str:
-    name = " ".join(unicodedata.normalize("NFC", name).split())
-    name = "".join(c for c in name if c in "\u200c\u200d" or not unicodedata.category(c).startswith("C"))
+    # NFKC turns styled letters, such as 𝓐𝓵𝓲, into plain ones.
+    name = " ".join(unicodedata.normalize("NFKC", name).split())
+    joiners = "\u200c\u200d" if _is_arabic(name) else ""  # Urdu words use them
+    name = "".join(c for c in name if c in joiners or not unicodedata.category(c).startswith("C"))
     font = _name_font(name, 52)
     name = "".join(c for c in name if c == " " or _has(font, c))
-    name = " ".join(name.split())
+    name = " ".join(name.split()).strip("\u200c\u200d ")
     return name if any(unicodedata.category(c)[0] in "LNPS" for c in name) else "Member"
+
+
+def first_letter(name: str) -> str:
+    """The first letter or digit, or the first character if there's neither."""
+    return next((c for c in name if c.isalnum()), name[0]).upper()
 
 
 def _fit(text: str, font: ImageFont.FreeTypeFont, width: float) -> str:
@@ -201,7 +208,7 @@ def _photo(
     image.paste(picture or Image.new("RGB", (size, size), colours[0]), corner, circle)
     if picture is None:
         name = _shown_name(row.name)
-        letter, font = name[0].upper(), _title_font(size // 2)
+        letter, font = first_letter(name), _title_font(size // 2)
         if not _has(font, letter):
             font = _name_font(name, size // 2)
         pen.text((centre[0], centre[1] + size // 40), letter, colours[1], font, anchor="mm")

@@ -15,7 +15,9 @@ def room(store, channel=10, focus=25, pause=5, **kwargs):
 @pytest.fixture
 def timers(store):
     room(store)
-    return FocusTimers(store)
+    timers = FocusTimers(store)
+    timers.start_over({}, T)
+    return timers
 
 
 def test_first_person_starts_focus_and_late_joiner_changes_nothing(timers):
@@ -109,11 +111,34 @@ def test_a_long_outage_starts_a_new_round_without_overlap(store, timers):
     assert store.focus_totals(G, 0, END)[0].seconds == 1500
 
 
-def test_coming_back_to_an_empty_room_stops_the_timer(store, timers):
+def test_coming_back_to_an_empty_room_waits_a_minute_then_stops(store, timers):
     timers.set_people(G, {10: {1}}, T)
     again = FocusTimers(store)
-    assert again.start_over({}, T + 100) == [TimerStopped(G, 10)]
-    assert not store.in_round(10, T + 100)
+    assert again.start_over({}, T + 100) == []
+    assert again.tick(T + 159) == []
+    assert again.tick(T + 160) == [TimerStopped(G, 10)]
+    assert not store.in_round(10, T + 160)
+
+
+def test_dropping_out_during_a_reconnect_keeps_the_round(timers):
+    timers.set_people(G, {10: {1}}, T)
+    timers.pause(T + 100)
+    timers.start_over({}, T + 105)
+    assert timers.set_people(G, {10: {1}}, T + 115) == []
+    assert timers.tick(T + 1500)[0].end == T + 1800
+
+
+def test_a_long_outage_ending_in_an_empty_room_stops_the_timer(store, timers):
+    timers.set_people(G, {10: {1}}, T)
+    assert FocusTimers(store).start_over({}, T + 301) == [TimerStopped(G, 10)]
+    assert not store.in_round(10, T + 301)
+
+
+def test_nothing_runs_before_the_bot_is_ready(store, timers):
+    timers.set_people(G, {10: {1}}, T)
+    again = FocusTimers(store)
+    assert again.tick(T + 200) == [] and again.set_people(G, {10: {1}}, T + 200) == []
+    assert store.timers()[0].seen_at == T
 
 
 def test_people_already_in_a_room_at_startup_start_focus(timers):

@@ -142,7 +142,7 @@ async def show_board(
             try:
                 await interaction.edit_original_response(embeds=[], attachments=[file], view=view)
                 return
-            except discord.HTTPException:
+            except (discord.HTTPException, aiohttp.ClientError, OSError, TimeoutError):
                 log.warning("Could not send the image", exc_info=True)
     text = kind.text(totals, interaction.user.id, interaction.user.display_name)
     embed = make_embed(f"{kind.title}: {period.value}", text)
@@ -211,9 +211,10 @@ def add_board_commands(bot) -> None:
         await show_board(bot, kind, interaction, Period.WEEK, LeaderboardView(bot, kind, interaction))
 
     async def show_member(interaction: discord.Interaction, kind: Kind, member: discord.User, text: Callable) -> None:
+        await interaction.response.defer()
         by_period = {period: kind.totals(bot, interaction.guild_id, period) for period in Period}
         title = f"{kind.title}: {discord.utils.escape_markdown(member.display_name)}"
-        await interaction.response.send_message(embed=make_embed(title, text(member.id, by_period)))
+        await interaction.edit_original_response(embed=make_embed(title, text(member.id, by_period)))
 
     @bot.tree.command(name=CREDIBILITY.command, description="See who has studied most with camera or screen on")
     @app_commands.describe(member="Show one person's points instead of the leaderboard")

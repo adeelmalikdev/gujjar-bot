@@ -3,6 +3,7 @@ import io
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
+import aiohttp
 import discord
 import pytest
 from PIL import Image
@@ -136,10 +137,11 @@ def test_a_drawing_error_falls_back_to_text(bot, store, monkeypatch, caplog):
     assert "Could not draw" in caplog.text
 
 
-def test_a_refused_image_falls_back_to_text(bot, store, caplog):
+@pytest.mark.parametrize("error", [broken(), aiohttp.ClientError("reset"), TimeoutError()])
+def test_an_image_that_cannot_be_sent_falls_back_to_text(bot, store, caplog, error):
     earn(store, 1, "Ayesha", NOW - 2 * H, 2 * H)
     ask = interaction()
-    ask.edit_original_response.side_effect = [broken(), None]
+    ask.edit_original_response.side_effect = [error, None]
     assert "2.0 pts" in shown(run(bot, "credibility-points", ask))["embeds"][0].description
     assert "Could not send the image" in caplog.text
 
@@ -167,7 +169,8 @@ def test_the_focus_text_board(bot, store):
 def test_one_members_points_have_no_buttons(bot, store):
     earn(store, 2, "Bi*lal*", NOW - H, H)
     ask = run(bot, "credibility-points", interaction(), NS(id=2, display_name="Bi*lal*"))
-    sent = ask.response.send_message.call_args.kwargs
+    ask.response.defer.assert_awaited_once()
+    sent = shown(ask)
     assert "view" not in sent
     assert sent["embed"].title == r"Credibility Points: Bi\*lal\*"
     assert all(period.value in sent["embed"].description for period in Period)
@@ -177,7 +180,7 @@ def test_one_members_focus_time(bot, store):
     store.add_round(G, 10, NOW - 2 * H, NOW - H)
     earn(store, 2, "Bilal", NOW - 2 * H, H)
     ask = run(bot, "focus-time", interaction(), NS(id=2, display_name="Bilal"))
-    embed = ask.response.send_message.call_args.kwargs["embed"]
+    embed = shown(ask)["embed"]
     assert embed.title == "Focus Time: Bilal"
     lines = [line.split() for line in embed.description.splitlines()[1:-1]]
     assert lines[-1] == ["All", "time", "1h", "00m", "#1"]

@@ -1,3 +1,5 @@
+import time
+
 from gujjarbot.store import FocusRoom, SavedTimer, Store
 from helpers import END, GUILD, H, add, at
 
@@ -110,3 +112,30 @@ def test_round_messages(store):
     assert store.round_message(10) == 556
     store.set_round_message(10, None)
     assert store.round_message(10) is None
+
+
+def test_a_year_of_history_adds_up_quickly(store):
+    # 2 rooms open 16 hours a day, and 40 people with 6 sessions a day.
+    rounds, stretches = [], []
+    for day in range(365):
+        for room in (10, 11):
+            rounds += [(GUILD, room, t, t + 1500) for t in range(day * 86400, day * 86400 + 16 * H, 1800)]
+        for user in range(40):
+            for part in range(6):
+                start = day * 86400 + part * 9000 + user * 60
+                stretches.append((GUILD, user, 10 + user % 2, start, start + H, 1, 0))
+    with store._db:
+        store._db.executemany(
+            "INSERT INTO focus_rounds (guild_id, channel_id, start_at, end_at) VALUES (?, ?, ?, ?)", rounds
+        )
+        store._db.executemany(
+            "INSERT INTO stretches (guild_id, user_id, channel_id, start_at, end_at, camera, screen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            stretches,
+        )
+        store._db.executemany("INSERT INTO members VALUES (?, ?, ?)", [(GUILD, u, f"user{u}") for u in range(40)])
+    began = time.perf_counter()
+    totals = store.focus_totals(GUILD, 0, END)
+    assert time.perf_counter() - began < 3  # about a tenth of this on a normal computer
+    assert len(totals) == 40
+    assert all(t.seconds == 365 * 6 * 3000 for t in totals)
