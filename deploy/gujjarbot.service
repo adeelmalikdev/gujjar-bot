@@ -1,0 +1,23 @@
+[Unit]
+Description=Gujjar Bot for Discord
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=gujjarbot
+Group=gujjarbot
+WorkingDirectory=/opt/gujjarbot
+ExecStart=/opt/gujjarbot/.venv/bin/python -m gujjarbot
+Restart=always
+RestartSec=15
+# SIGINT lets the bot save the last seconds before it stops.
+KillSignal=SIGINT
+StateDirectory=gujjarbot
+StateDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
