@@ -1,6 +1,6 @@
 # Gujjar Bot v2: focus rooms, penalties, presence checks and image leaderboards
 
-Status: waiting for approval. Nothing here is built yet.
+Status: approved on 2026-12-27. Nothing here is built yet.
 
 Lines marked **(proposed)** are our calls, not something the owner asked for. Everything else in Goals and Rules came from the owner.
 
@@ -146,7 +146,7 @@ New things stored: which channels are focus rooms, when rounds ran, and for each
 | A second pomodoro bot | The leaderboard keeps running if the timer breaks | Two bots to add and update, sharing one set of points |
 | Our own copy of LionBot | Its other features sooner | Its makers don't support self-hosting, it's a much bigger system, and penalties would still need building |
 
-The owner hasn't confirmed this choice yet. Approving this design confirms it.
+The owner approved this with the design.
 
 For images, we draw them in Python with Pillow. It runs inside the bot, and its current release can shape Urdu text. Rendering a web page in a browser was the alternative, but that needs too much memory for a 1 GB server.
 
